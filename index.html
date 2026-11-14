@@ -1852,6 +1852,7 @@
         const EDGE_REPS = new Set(['theshy']);
         const EDGE_KEEP = new Set(['Yasuo', 'Darius', 'Aatrox', 'KSante']);
         const EDGE_FAVOR = new Set(['Darius', 'Aatrox', 'Renekton', 'Fiora', 'Irelia', 'Sett', 'Illaoi']);
+        const PICK_TEMP = 2.5; // 有權重那一方挑人的隨機程度：越大越分散
         const FAVOR_BONUS = 1.0, FAVOR_POOL_W = 3; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 3 倍
         const favorOf = (id) => (EDGE_FAVOR.has(id) ? FAVOR_BONUS : 0);
         // EDGE_ONE：另一方每次最多出現一隻，而且有權重的那一方要有 ONE_NEED 隻以上剛好剋牠
@@ -1955,10 +1956,13 @@
                 opponents.forEach(o => { if (matchupEdge(id, o) > 0) covered.add(o); });
                 return id;
             };
+            // 不是永遠挑最高分：照分數加權隨機（分數每低 PICK_TEMP 分，被挑到的機會約降到 37%），池子固定時每次抽到的組合才會有變化
             const takeBest = (ok) => {
-                let best = -1, bestScore = -Infinity;
-                left.forEach((id, i) => { if (!ok(id)) return; const s = score(id); if (s > bestScore) { best = i; bestScore = s; } });
-                return best >= 0 ? take(best) : null;
+                const cands = [];
+                left.forEach((id, i) => { if (ok(id)) cands.push([i, score(id)]); });
+                if (!cands.length) return null;
+                const top = Math.max(...cands.map(c => c[1]));
+                return take(cands[weightedIndex(cands, c => Math.exp((c[1] - top) / PICK_TEMP))][0]);
             };
             const one = opponents.find(id => EDGE_ONE.has(id));
             const isC = (id) => !!one && hardCounter(id, one);
@@ -2121,11 +2125,14 @@
         const rollKey = (r, split) => (split ? `${[...r.bySide.blue].sort()}|${[...r.bySide.red].sort()}` : [...r.drawn].sort().join());
         function makeDrawOptions(d, used, edge, n = 3) {
             const out = [], seen = new Set();
-            for (let t = 0; t < 40 && out.length < n; t++) {
+            const sets = (r) => (d.drawMode === 'split' ? [r.bySide.blue, r.bySide.red] : [r.drawn]);
+            // 前 40 次只收「跟已收的每組、每一方重複不超過 1 隻」的，湊不到再放寬成只要不是一模一樣
+            for (let t = 0; t < 80 && out.length < n; t++) {
                 const r = bestRoll(d, used, edge);
                 if (!r.drawn.length) break;
                 const k = rollKey(r, d.drawMode === 'split');
                 if (seen.has(k)) continue;
+                if (t < 40 && out.some(o => sets(o).some((s, i) => s.filter(id => sets(r)[i].includes(id)).length > 1))) continue;
                 seen.add(k);
                 out.push(r);
             }
