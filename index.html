@@ -1853,7 +1853,8 @@
         const EDGE_KEEP = new Set(['Yasuo', 'Darius', 'Aatrox', 'KSante']);
         const EDGE_FAVOR = new Set(['Darius', 'Aatrox', 'Renekton', 'Fiora', 'Irelia', 'Sett', 'Illaoi']);
         const PICK_TEMP = 2.5; // 有權重那一方挑人的隨機程度：越大越分散
-        const FAVOR_BONUS = 1.0, FAVOR_POOL_W = 3; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 3 倍
+        const FAVOR_BONUS = 1.0, FAVOR_POOL_W = 5; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 5 倍
+        const FAVOR_DRAW_W = 5, FAVOR_DRAW_AVOID = 0.25; // 抽選時 EDGE_FAVOR 在有權重那一方的挑中權重再 ×5，另一方再 ×0.25
         const favorOf = (id) => (EDGE_FAVOR.has(id) ? FAVOR_BONUS : 0);
         // EDGE_ONE：另一方每次最多出現一隻，而且有權重的那一方要有 ONE_NEED 隻以上剛好剋牠
         const EDGE_ONE = new Set([...EDGE_FAVOR].filter(id => !EDGE_KEEP.has(id)));
@@ -1962,7 +1963,7 @@
                 left.forEach((id, i) => { if (ok(id)) cands.push([i, score(id)]); });
                 if (!cands.length) return null;
                 const top = Math.max(...cands.map(c => c[1]));
-                return take(cands[weightedIndex(cands, c => Math.exp((c[1] - top) / PICK_TEMP))][0]);
+                return take(cands[weightedIndex(cands, c => Math.exp((c[1] - top) / PICK_TEMP) * (EDGE_FAVOR.has(left[c[0]]) ? FAVOR_DRAW_W : 1))][0]);
             };
             const one = opponents.find(id => EDGE_ONE.has(id));
             const isC = (id) => !!one && hardCounter(id, one);
@@ -1986,7 +1987,7 @@
         }
         // 另一方：偏抽底分低、而且 rivals 裡有人克制他的
         const WEAK_K = 1.2, PREY_K = 0.6;
-        const weakWeight = (id, rivals) => Math.exp(-WEAK_K * strengthOf(id) - favorOf(id) + PREY_K * Math.min(2, rivals.filter(c => c !== id && matchupEdge(c, id) > 0).length));
+        const weakWeight = (id, rivals) => Math.exp(-WEAK_K * strengthOf(id) - favorOf(id) + PREY_K * Math.min(2, rivals.filter(c => c !== id && matchupEdge(c, id) > 0).length)) * (EDGE_FAVOR.has(id) ? FAVOR_DRAW_AVOID : 1);
         function drawWeakN(eligible, n, rivals) {
             let left = eligible.slice();
             const w = new Map(left.map(id => [id, weakWeight(id, rivals)]));
