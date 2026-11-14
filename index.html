@@ -474,6 +474,16 @@
         </div>
     </div>
 
+    <!-- Modal: 創造者抽選預覽（先看三組，確定才送出；沒確定前不會同步） -->
+    <div id="drawPreviewModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-[55] flex items-center justify-center p-4 hidden">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl relative">
+            <button onclick="closeDrawPreview()" class="absolute top-3 right-3 text-slate-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+            <h2 class="text-lg font-bold text-indigo-300 flex items-center gap-2 mb-1"><i class="fa-solid fa-dice"></i> 挑一組再送出</h2>
+            <p class="text-xs text-slate-400 mb-3">按「確定送出」之前，其他人看不到任何抽選結果。</p>
+            <div id="drawPreviewBody"></div>
+        </div>
+    </div>
+
     <!-- Modal: Manual Champion Enable/Disable Panel (含路線/近遠程快速分類) -->
     <div id="manualDisableModal" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4 hidden">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-4xl w-full h-[88vh] p-6 shadow-2xl flex flex-col relative">
@@ -1215,98 +1225,62 @@
             return `<div class="counter-row flex items-center gap-1 mt-1.5 pl-[60px]"><span class="text-[10px] text-slate-500 mr-0.5 shrink-0">剋星</span>${icons.join('')}</div>`;
         }
 
-        const COUNTER_TIERS = [
-            { id: 'gold', label: '金牌', cls: 'text-yellow-400' },
-            { id: 'emerald', label: '翡翠', cls: 'text-emerald-400' },
-            { id: 'diamond', label: '鑽石', cls: 'text-sky-300' },
-        ];
+        // a 對上 b 的勝率：優先用 OP.GG 翡翠以上的上路／該路對位（跟剋星同一份 /counters 資料），沒有就用內建快照的上路對位；都沒有回 wr:null
+        function matchupWinRate(a, b) {
+            const pos = counterPos(a);
+            if (pos) {
+                const o = getOpggCounterData('counters', a, pos);
+                if (o.status === 'loading') return { wr: null, loading: true };
+                if (o.status === 'ready') {
+                    const r = (o.data.counters || []).find(x => String(x.id) === String(b.numId));
+                    if (r && r.play > 0) return { wr: r.win / r.play, play: r.play, from: 'OP.GG' };
+                }
+            }
+            const snap = laneVsWr(a.id, b.id);
+            return snap === null ? { wr: null } : { wr: snap, play: null, from: '快照' };
+        }
+        const vsWrClass = (wr) => (wr == null ? 'text-slate-500' : wr >= 0.52 ? 'text-emerald-300' : wr <= 0.48 ? 'text-rose-300' : 'text-slate-200');
 
-        // Pick 格下方的剋星分析：前 5 大剋星（依克制程度）＋ OP.GG 金牌／翡翠／鑽石各自最剋他的
+        // Pick 格下方的分析：這隻英雄對上「對面本局抽到的候選」各自的勝率（沒有抽選候選就看對面已經選的）
         function renderCounterPanel(champ, side, index) {
-            const { items, status, pos } = getCounterPicks(champ);
-            const blockedWhy = counterBlocker(side);
-            const name = escapeHtml(champ.name);
+            const g = window.roomState.currentGame, other = otherSide(side);
+            const cands = !window.draftShowAll && D().drawMode === 'split' ? (D()[other === 'blue' ? 'drawsBlue' : 'drawsRed'][g] || []) : [];
+            const game = window.roomState.games[g] || {};
+            const otherPicks = ((other === 'blue' ? game.bluePicks : game.redPicks) || []).filter(Boolean);
+            const useCands = cands.length > 0;
+            const opps = (useCands ? cands : otherPicks).map(id => window.championsMap[id]).filter(c => c && c.id !== champ.id);
+            const pos = counterPos(champ);
 
-            const rows = items.map((x, i) => {
-                const c = x.champ;
-                const why = blockedWhy(c);
-                const src = x.source === 'table' ? '<span class="text-amber-300">對位表</span>' : '<span class="text-purple-300">OP.GG</span>';
-                const games = x.play ? `${x.play.toLocaleString()} 場${x.play < 50 ? '・樣本少' : ''}` : '沒有對位數據';
+            const rows = opps.map(c => {
+                const m = matchupWinRate(champ, c);
+                const taken = useCands && otherPicks.includes(c.id);
+                const detail = m.loading ? 'OP.GG 讀取中…' : m.wr === null ? '沒有對位數據'
+                    : m.play ? `${m.from}・${m.play.toLocaleString()} 場${m.play < 50 ? '・樣本少' : ''}` : `${m.from}・估計值`;
                 return `
-                    <li data-counter="${c.id}" data-source="${x.source}" data-wr="${x.wr ?? ''}" data-play="${x.play || 0}"${why ? ' data-blocked="1"' : ''} class="flex items-center gap-2 ${why ? 'opacity-50' : ''}">
-                        <span class="w-4 shrink-0 text-center text-xs font-black text-slate-500">${i + 1}</span>
-                        <img src="${c.iconUrl}" alt="" class="w-8 h-8 shrink-0 rounded border ${counterBorder(x.source)} ${why ? 'grayscale' : ''}">
+                    <li data-vs="${c.id}" data-wr="${m.wr ?? ''}" data-play="${m.play || 0}" class="flex items-center gap-2 ${taken ? 'opacity-60' : ''}">
+                        <img src="${c.iconUrl}" alt="" class="w-9 h-9 shrink-0 rounded border border-slate-600">
                         <div class="flex-1 min-w-0">
                             <div class="flex items-baseline gap-2">
                                 <span class="text-sm font-bold text-slate-100 truncate">${escapeHtml(c.name)}</span>
-                                <span class="ml-auto shrink-0 text-sm font-black ${counterWrClass(x.wr)}">${counterWrText(x)}</span>
+                                ${taken ? '<span class="shrink-0 text-[10px] text-slate-400">對面已選</span>' : ''}
+                                <span class="ml-auto shrink-0 text-base font-black ${m.loading ? 'text-slate-500 animate-pulse' : vsWrClass(m.wr)}">${m.wr === null ? '—' : `${pct(m.wr)}%`}</span>
                             </div>
-                            <div class="flex items-center gap-1.5 text-[10px] text-slate-500 min-w-0">
-                                ${src}<span class="shrink-0">${games}</span>
-                                ${why ? `<span class="ml-auto truncate text-rose-400/90" title="${escapeHtml(why)}">不能選：${why}</span>` : ''}
-                            </div>
+                            <div class="text-[10px] text-slate-500">${detail}</div>
                         </div>
                     </li>`;
             });
-            const missing = COUNTER_COUNT - items.length;
-            if (missing > 0 && status === 'loading') {
-                rows.push(...Array(missing).fill('<li class="h-8 rounded bg-slate-800/70 animate-pulse"></li>'));
-            }
-            const note = status === 'error' ? '<div class="text-[10px] text-rose-400 mt-1">OP.GG 讀取失敗，先照對位表的順序（可以按上方的「重新連線」再試）</div>'
-                : status === 'loading' ? '<div class="text-[10px] text-slate-500 mt-1">OP.GG 讀取中，排序稍後更新…</div>'
-                : status === 'nodata' ? '<div class="text-[10px] text-slate-500 mt-1">OP.GG 沒有這隻英雄的數據</div>' : '';
+            const empty = !opps.length ? '<div class="text-[11px] text-slate-500">對面還沒有抽到候選、也還沒選角</div>' : '';
+            const title = useCands ? `對面抽到的 ${opps.length} 隻` : '對面已選';
 
             return `
                 <div class="counter-panel mt-3 rounded-xl border border-purple-500/30 bg-slate-950/60 p-3" data-champ="${champ.id}">
                     <div class="flex items-baseline gap-2 mb-2">
-                        <div class="text-sm font-bold text-purple-200 truncate"><i class="fa-solid fa-crosshairs text-purple-400"></i> 剋 ${name}</div>
+                        <div class="text-sm font-bold text-purple-200 truncate"><i class="fa-solid fa-crosshairs text-purple-400"></i> ${escapeHtml(champ.name)} 對上${title}</div>
                         <span class="text-[10px] text-slate-500 shrink-0">${side === 'blue' ? '藍方' : '紅方'} Pick ${index + 1}${pos ? `・${OPGG_POS_LABEL[pos]}` : ''}</span>
                     </div>
-                    <div class="flex text-[10px] text-slate-500 mb-1">
-                        <span>前 5 大剋星（克制程度 高→低）</span><span class="ml-auto">對他勝率（翡翠以上）</span>
-                    </div>
+                    <div class="text-[10px] text-slate-500 mb-1">${escapeHtml(champ.name)} 的勝率（越高越有利）</div>
                     <ol class="space-y-1.5">${rows.join('')}</ol>
-                    ${note}
-                    ${pos ? renderTierCounters(champ, pos, blockedWhy) : ''}
-                </div>`;
-        }
-
-        // OP.GG 金牌／翡翠／鑽石各自最剋這隻英雄的（OP.GG 每個分段只給前 3 名）
-        function renderTierCounters(champ, pos, blockedWhy) {
-            const t = getOpggCounterData('tiers', champ, pos);
-            const cols = COUNTER_TIERS.map(({ id, label, cls }) => {
-                const d = t.status === 'ready' ? (t.data.tiers || {})[id] : null;
-                let body;
-                if (t.status === 'ready') {
-                    const list = ((d && d.counters) || [])
-                        .map(r => ({ champ: window.championsByNumId[r.id], play: r.play, wr: r.play > 0 ? 1 - r.win / r.play : null }))
-                        .filter(x => x.champ && x.play > 0)
-                        .sort((a, b) => b.wr - a.wr);
-                    body = list.length ? list.map(x => {
-                        const c = x.champ;
-                        const why = blockedWhy(c);
-                        const title = `${c.name}｜${label}：對 ${champ.name} 勝率 ${counterWrText(x)}（${x.play} 場）${why ? `｜不能選：${why}` : ''}`;
-                        return `
-                            <div data-tier-counter="${c.id}"${why ? ' data-blocked="1"' : ''} title="${escapeHtml(title)}" class="flex items-center gap-1.5 min-w-0 ${why ? 'opacity-50' : ''}">
-                                <img src="${c.iconUrl}" alt="" class="w-6 h-6 shrink-0 rounded border border-slate-600 ${why ? 'grayscale' : ''}">
-                                <div class="min-w-0 leading-tight">
-                                    <div class="text-[11px] text-slate-200 truncate">${escapeHtml(c.name)}</div>
-                                    <div class="text-[10px] font-bold ${counterWrClass(x.wr)} whitespace-nowrap">${counterWrText(x)} <span class="font-normal text-slate-500">${x.play.toLocaleString()}場</span></div>
-                                </div>
-                            </div>`;
-                    }).join('') : '<div class="text-[10px] text-slate-600">沒有數據</div>';
-                } else if (t.status === 'error') {
-                    body = '<div class="text-[10px] text-rose-400" title="可以按上方的「重新連線」再試">讀取失敗</div>';
-                } else {
-                    body = Array(3).fill('<div class="h-6 rounded bg-slate-800/70 animate-pulse"></div>').join('');
-                }
-                const small = d && d.small ? '<span class="ml-1 text-[9px] font-normal text-slate-500" title="這個分段的對位場數不夠，OP.GG 改給原始對位（樣本較少）">樣本少</span>' : '';
-                return `<div data-tier="${id}" class="min-w-0"><div class="text-[11px] font-bold ${cls} mb-1">${label}${small}</div><div class="space-y-1">${body}</div></div>`;
-            });
-            return `
-                <div class="mt-3 pt-2 border-t border-slate-800/80">
-                    <div class="text-[10px] text-slate-500 mb-1.5">OP.GG 各分段最剋 ${escapeHtml(champ.name)} 的前 3 名</div>
-                    <div class="grid grid-cols-3 gap-2">${cols.join('')}</div>
+                    ${empty}
                 </div>`;
         }
 
@@ -2091,17 +2065,19 @@
         }
 
         // 抽選：兩邊各從自己的池抽 drawCount 隻（照全局模式排除、本局已用的不抽），合併成本局候選
-        function drawCandidates() {
+        // 抽選前檢查：回傳 { d, used, edge }；不能抽就跳提示、回傳 null
+        function drawPrecheck() {
             const d = D();
-            if (!window.allChampions.length) { showToast("英雄資料還在載入，請稍等一下", "warning"); return; }
+            if (!window.allChampions.length) { showToast("英雄資料還在載入，請稍等一下", "warning"); return null; }
             const short = ['blue', 'red'].filter(s => d[s + 'Pool'].length < d[s + 'Size']);
             if (short.length) {
                 showToast(`${short.map(s => `${SIDE_LABEL[s]}池 ${d[s + 'Pool'].length}/${d[s + 'Size']}`).join('、')}，雙方都選滿才能抽選`, "warning");
-                return;
+                return null;
             }
-            const used = getCurrentGameUsedChamps();
-            const edge = edgeDrawSide();
-            // 有權重時：那一方抽到的平均 OP.GG 勝率要比對面高，不是就重抽（最多 40 次，都沒有就取差距最大的那次）
+            return { d, used: getCurrentGameUsedChamps(), edge: edgeDrawSide() };
+        }
+        // 抽一組：有權重時，那一方抽到的平均 OP.GG 勝率要比對面高，不是就重抽（最多 40 次，都沒有就取差距最大的那次）
+        function bestRoll(d, used, edge) {
             let best = null;
             for (let t = 0; t < (edge ? 40 : 1); t++) {
                 const r = rollDraw(d, used, edge);
@@ -2109,6 +2085,17 @@
                 if (!best || (r.valid !== best.valid ? r.valid : r.gap > best.gap)) best = r;
                 if (!edge || (r.valid && r.gap > 1e-9 && r.bySide[edge].length)) break;
             }
+            return best;
+        }
+        // 直接抽並送出（沒有預覽）
+        function drawCandidates() {
+            const p = drawPrecheck();
+            if (!p) return;
+            applyDraw(bestRoll(p.d, p.used, p.edge));
+        }
+        // 把抽到的結果寫進房間並同步給所有人
+        function applyDraw(best) {
+            const d = D();
             const { drawn, bySide } = best;
             const lacking = ['blue', 'red'].filter(s => bySide[s].length < d.drawCount).map(s => `${SIDE_LABEL[s]}只抽到 ${bySide[s].length} 隻`);
             if (!drawn.length) { showToast("兩邊的池裡都沒有能抽的英雄了（被全局規則排除或本局已用）", "error"); return; }
@@ -2128,6 +2115,78 @@
             showToast(split
                 ? `Game ${g} 各自分配：藍方 ${bySide.blue.map(champName).join('、')}｜紅方 ${bySide.red.map(champName).join('、')}` + (notes.length ? `（${notes.join('；')}）` : '')
                 : `Game ${g} 抽出 ${drawn.length} 隻候選：${drawn.map(champName).join('、')}` + (notes.length ? `（${notes.join('；')}）` : ''), notes.length ? "warning" : "info");
+        }
+        // ===== 創造者專用：按抽選後先看三組，確定了才送出（沒確定前什麼都不會同步，其他人看不到）=====
+        window.drawPreview = null; // { options, picked, game }
+        const rollKey = (r, split) => (split ? `${[...r.bySide.blue].sort()}|${[...r.bySide.red].sort()}` : [...r.drawn].sort().join());
+        function makeDrawOptions(d, used, edge, n = 3) {
+            const out = [], seen = new Set();
+            for (let t = 0; t < 40 && out.length < n; t++) {
+                const r = bestRoll(d, used, edge);
+                if (!r.drawn.length) break;
+                const k = rollKey(r, d.drawMode === 'split');
+                if (seen.has(k)) continue;
+                seen.add(k);
+                out.push(r);
+            }
+            return out;
+        }
+        function requestDraw() {
+            if (!window.isCreatorMode) { drawCandidates(); return; }
+            openDrawPreview();
+        }
+        function openDrawPreview() {
+            const p = drawPrecheck();
+            if (!p) return;
+            const options = makeDrawOptions(p.d, p.used, p.edge);
+            if (!options.length) { showToast("兩邊的池裡都沒有能抽的英雄了（被全局規則排除或本局已用）", "error"); return; }
+            window.drawPreview = { options, picked: 0, game: window.roomState.currentGame };
+            renderDrawPreview();
+        }
+        function pickDrawOption(i) {
+            if (!window.drawPreview) return;
+            window.drawPreview.picked = i;
+            renderDrawPreview();
+        }
+        function closeDrawPreview() {
+            window.drawPreview = null;
+            document.getElementById('drawPreviewModal').classList.add('hidden');
+        }
+        function confirmDrawPreview() {
+            const pv = window.drawPreview;
+            if (!pv) return;
+            const best = pv.options[pv.picked];
+            closeDrawPreview();
+            if (pv.game !== window.roomState.currentGame) { showToast("預覽期間換了局數，這組沒有送出，請重新抽選", "warning"); return; }
+            applyDraw(best);
+        }
+        function renderDrawPreview() {
+            const pv = window.drawPreview, modal = document.getElementById('drawPreviewModal');
+            if (!pv) { modal.classList.add('hidden'); return; }
+            const d = D(), split = d.drawMode === 'split';
+            const chip = (id) => {
+                const c = window.championsMap[id];
+                return c ? `<div class="flex flex-col items-center w-[64px]"><img src="${c.iconUrl}" alt="" class="w-12 h-12 rounded-lg border border-slate-700"><span class="mt-0.5 text-[11px] text-slate-200 truncate max-w-full">${escapeHtml(c.name)}</span></div>` : '';
+            };
+            const row = (label, tone, ids) => `<div class="flex items-center gap-2"><div class="w-24 shrink-0"><div class="text-xs font-bold ${tone}">${label}</div><div class="text-[10px] text-slate-500">平均勝率 ${(avgWinRate(ids) * 100).toFixed(1)}%</div></div><div class="flex gap-1.5 flex-wrap">${ids.map(chip).join('')}</div></div>`;
+            const repOf = (side) => (d[side + 'Rep'] >= 0 ? ` · ${escapeHtml(d.reps[d[side + 'Rep']])}` : '');
+            const cards = pv.options.map((r, i) => {
+                const on = i === pv.picked;
+                const body = split
+                    ? row(`藍方${repOf('blue')}`, 'text-cyan-300', r.bySide.blue) + row(`紅方${repOf('red')}`, 'text-rose-300', r.bySide.red)
+                    : `<div class="flex gap-1.5 flex-wrap">${r.drawn.map(chip).join('')}</div>`;
+                return `<div data-draw-option="${i}" onclick="pickDrawOption(${i})" class="cursor-pointer rounded-xl border-2 ${on ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-slate-950/60 hover:border-slate-600'} p-3 space-y-2">
+                    <div class="flex items-center gap-2"><span class="text-sm font-black ${on ? 'text-indigo-300' : 'text-slate-300'}">第 ${i + 1} 組</span>${on ? '<span class="text-[10px] px-1.5 rounded bg-indigo-500 text-white font-bold">已選</span>' : ''}</div>
+                    ${body}</div>`;
+            }).join('');
+            document.getElementById('drawPreviewBody').innerHTML = `
+                <div class="space-y-2.5">${cards}</div>
+                <div class="mt-4 flex flex-wrap items-center gap-2">
+                    <button id="btnDrawConfirm" onclick="confirmDrawPreview()" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-sm shadow"><i class="fa-solid fa-check"></i> 確定送出第 ${pv.picked + 1} 組</button>
+                    <button id="btnDrawReroll" onclick="openDrawPreview()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"><i class="fa-solid fa-rotate"></i> 重抽三組</button>
+                    <button id="btnDrawCancel" onclick="closeDrawPreview()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs border border-slate-700">取消</button>
+                </div>`;
+            modal.classList.remove('hidden');
         }
         function releaseDraw() {
             const g = window.roomState.currentGame;
@@ -2230,7 +2289,7 @@
                     <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-slate-400 w-24">每方抽出</span>${[2, 3].map(n => `<button onclick="setDrawCount(${n})" class="${btnCls(d.drawCount === n, 'indigo')}">${n}</button>`).join('')}${numInput(d.drawCount, 'setDrawCount(this.value)', 'drawCountInput')}<span class="text-xs text-slate-400">隻</span></div>
                     <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-slate-400 w-24">抽選方式</span>${[['shared', '雙方共用（兩邊合併成候選）'], ['split', '各自分配（每方只能選自己那份）']].map(([v, label]) => `<button onclick="setDrawMode('${v}')" class="${btnCls(d.drawMode === v, 'indigo')}">${label}</button>`).join('')}</div>
                     <div class="flex flex-wrap items-center gap-2">
-                        <button id="btnDrawCands" onclick="drawCandidates()" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-sm shadow"><i class="fa-solid fa-dice"></i> 抽選 Game ${window.roomState.currentGame}</button>
+                        <button id="btnDrawCands" onclick="requestDraw()" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-sm shadow"><i class="fa-solid fa-dice"></i> 抽選 Game ${window.roomState.currentGame}</button>
                         <button id="btnReleaseDraw" onclick="releaseDraw()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold border border-slate-700">解除本局限制</button>
                         ${candHtml}
                     </div>

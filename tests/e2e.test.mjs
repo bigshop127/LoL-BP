@@ -75,6 +75,12 @@ async function pick(page, side, type, index, champId) {
   await page.click(`#${side}${type === 'pick' ? 'Pick' : 'Ban'}Slots > div:nth-child(${index + 1})`);
   await card(page, champId).click();
 }
+// 創造者按抽選會先出三組預覽，要按「確定送出」才會寫進房間
+async function drawConfirm(page) {
+  await page.click('#btnDrawCands');
+  await page.waitForSelector('#drawPreviewModal:not(.hidden) #btnDrawConfirm', { timeout: 10000 });
+  await page.click('#btnDrawConfirm');
+}
 const waitText = (page, sel, text, timeout = 10000) =>
   page.waitForFunction(([s, t]) => (document.querySelector(s)?.innerText || '').includes(t), [sel, text], { timeout });
 
@@ -437,156 +443,114 @@ await test('隨機補滿本局：只補空的 Pick、Ban 不動、不重複，�
   await A.screenshot({ path: path.join(ROOT, 'test-results', 'random-fill.png') });
 });
 
-await test('剋星（創造者限定）：選了英雄自動列 5 隻、依克制程度排；下方分析有金牌／翡翠／鑽石；對面不能選的照列變灰、只看不能點', async () => {
+await test('剋星（創造者限定）：沒焦點的 Pick 格列 5 隻剋星小列、不能選的變灰只看不能點；下方分析只列「對面抽到的」勝率，跟 OP.GG 原始數據對得上', async () => {
   const E = await openPage('剋星');
   const urls = { counters: [], tiers: [] };
   E.on('request', r => { const m = /\/(counters|tiers)\?/.exec(r.url()); if (m) urls[m[1]].push(new URL(r.url()).search); });
   await join(E, `${ROOM}-c`, '**x');
   await waitText(E, '#opggStatusText', '已連線', 60000);
 
-  const rowIds = (side, i) => E.locator(`#${side}PickSlots > div:nth-child(${i + 1}) [data-counter]`).evaluateAll(els => els.map(e => e.dataset.counter));
+  const rowInfo = (side, i) => E.locator(`#${side}PickSlots > div:nth-child(${i + 1}) [data-counter]`)
+    .evaluateAll(els => els.map(e => ({ id: e.dataset.counter, source: e.dataset.source, blocked: !!e.dataset.blocked, title: e.title })));
   const waitRow = (side, i) => E.waitForFunction(([s, i]) =>
     document.querySelectorAll(`#${s}PickSlots > div:nth-child(${i + 1}) [data-counter]`).length === 5, [side, i], { timeout: 60000 });
-  // 分析區：等名單和三個分段都讀完
-  const waitPanel = (side, champ) => E.waitForFunction(([s, c]) => {
-    const p = document.querySelector(`#${s}CounterPanel .counter-panel`);
-    return p && p.dataset.champ === c && p.querySelectorAll('li[data-counter]').length === 5
-      && !p.querySelector('.animate-pulse') && !/讀取中/.test(p.innerText);
-  }, [side, champ], { timeout: 60000 });
-  const panel = (side) => E.evaluate((s) => {
-    const p = document.querySelector(`#${s}CounterPanel .counter-panel`);
-    return {
-      champ: p.dataset.champ,
-      text: p.innerText,
-      list: [...p.querySelectorAll('li[data-counter]')].map(e => ({
-        id: e.dataset.counter, source: e.dataset.source, blocked: !!e.dataset.blocked,
-        wr: e.dataset.wr === '' ? null : Number(e.dataset.wr), play: Number(e.dataset.play), text: e.innerText,
-      })),
-      tiers: Object.fromEntries([...p.querySelectorAll('[data-tier]')].map(t => [t.dataset.tier,
-        [...t.querySelectorAll('[data-tier-counter]')].map(e => ({ id: e.dataset.tierCounter, blocked: !!e.dataset.blocked, title: e.title }))])),
-    };
-  }, side);
-  const rel = (play) => (play >= 50 ? 0 : play >= 20 ? 1 : 2);
-  const assertSorted = (list) => list.slice(1).forEach((b, i) => {
-    const a = list[i];
-    assert.ok(rel(a.play) < rel(b.play) || (rel(a.play) === rel(b.play) && (a.wr ?? -1) >= (b.wr ?? -1)), JSON.stringify(list.map(x => [x.id, x.wr, x.play])));
-  });
-  // 勝率要跟 Worker 回的原始數據對得上（他對這隻英雄的勝率＝1－這隻英雄贏的場數／總場數）
-  const assertMatchesWorker = async (champ, pos, p) => {
-    const raw = await E.evaluate(([c, pos]) => {
-      const champ = window.championsMap[c];
-      const key = `${champ.numId}:${pos}`;
-      return { counters: window.opgg.counters[key].data.counters, tiers: window.opgg.tiers[key].data.tiers,
-        numOf: Object.fromEntries(Object.values(window.championsMap).map(x => [x.id, String(x.numId)])) };
-    }, [champ, pos]);
-    for (const x of p.list.filter(x => x.play > 0)) {
-      const r = raw.counters.find(r => String(r.id) === raw.numOf[x.id]);
-      assert.equal(x.play, r.play, x.id);
-      assert.ok(Math.abs(x.wr - (1 - r.win / r.play)) < 1e-9, x.id);
-    }
-    for (const t of ['gold', 'emerald', 'diamond']) {
-      const want = raw.tiers[t].counters.filter(r => r.play > 0)
-        .sort((a, b) => a.win / a.play - b.win / b.play).map(r => String(r.id));
-      assert.deepEqual(p.tiers[t].map(x => raw.numOf[x.id]), want, `${champ} ${t}`);
-      assert.ok(p.tiers[t].length >= 1 && p.tiers[t].length <= 3, `${t} ${p.tiers[t].length}`);
-    }
-  };
   const DARIUS_TABLE = ['Jax', 'Jayce', 'Kennen', 'MonkeyKing', 'Mordekaiser'];
 
-  // 達瑞斯：表上 7 隻 → 取前 5 隻，依克制程度排；分析區在 Pick 格下面，Pick 格自己不再重複小列
+  // 達瑞斯＋阿璃：焦點在最後選的阿璃（沒有小列），達瑞斯那格是小列，表上前 5 隻
   await pick(E, 'blue', 'pick', 0, 'Darius');
-  await waitPanel('blue', 'Darius');
-  let darius = await panel('blue');
-  assert.deepEqual(darius.list.map(x => x.id).sort(), [...DARIUS_TABLE].sort());
-  assert.ok(darius.list.every(x => x.source === 'table' && !x.blocked && x.play > 0), JSON.stringify(darius.list));
-  assertSorted(darius.list);
-  assert.match(darius.text, /剋 達瑞斯/);
-  assert.match(darius.text, /前 5 大剋星（克制程度 高→低）/);
-  assert.ok(['金牌', '翡翠', '鑽石'].every(t => darius.text.includes(t)));
-  await assertMatchesWorker('Darius', 'top', darius);
-  assert.notDeepEqual(darius.tiers.gold.map(x => x.id), darius.tiers.diamond.map(x => x.id), '金牌和鑽石應該不一樣');
-  assert.equal(await E.locator('#bluePickSlots .counter-row').count(), 0);
-  console.log(`       達瑞斯：${darius.list.map(x => `${x.id} ${(x.wr * 100).toFixed(1)}%`).join('、')}`);
-  console.log(`       分段：${Object.entries(darius.tiers).map(([t, l]) => `${t} ${l.map(x => x.id).join('/')}`).join('；')}`);
-
-  // 漢默丁格：表上只有伊澤瑞爾 → 其他 4 隻用 OP.GG 上路補，不重複、不含自己
-  await pick(E, 'red', 'pick', 0, 'Heimerdinger');
-  await waitPanel('red', 'Heimerdinger');
-  const heimer = await panel('red');
-  assert.deepEqual(heimer.list.filter(x => x.source === 'table').map(x => x.id), ['Ezreal']);
-  assert.equal(heimer.list.filter(x => x.source === 'opgg').length, 4);
-  assert.equal(new Set(heimer.list.map(x => x.id)).size, 5);
-  assert.ok(!heimer.list.some(x => x.id === 'Heimerdinger'));
-  assertSorted(heimer.list);
-  assert.match(heimer.text, /紅方 Pick 1・上路/);
-  await assertMatchesWorker('Heimerdinger', 'top', heimer);
-
-  // 阿璃：表上沒有 → 5 隻都是 OP.GG 中路；分析區換成阿璃，達瑞斯那格改成小列（順序跟分析區一樣）
   await pick(E, 'blue', 'pick', 1, 'Ahri');
-  await waitPanel('blue', 'Ahri');
-  const ahri = await panel('blue');
-  assert.ok(ahri.list.every(x => x.source === 'opgg'), JSON.stringify(ahri.list));
-  assertSorted(ahri.list);
-  assert.match(ahri.text, /藍方 Pick 2・中路/);
-  await assertMatchesWorker('Ahri', 'mid', ahri);
   await waitRow('blue', 0);
-  assert.deepEqual(await rowIds('blue', 0), darius.list.map(x => x.id));
-  assert.equal(await E.locator('#bluePickSlots > div:nth-child(2) .counter-row').count(), 0);
-  console.log(`       阿璃：${ahri.list.map(x => `${x.id} ${(x.wr * 100).toFixed(1)}%`).join('、')}`);
+  let row = await rowInfo('blue', 0);
+  assert.deepEqual(row.map(x => x.id).sort(), [...DARIUS_TABLE].sort());
+  assert.ok(row.every(x => x.source === 'table' && !x.blocked), JSON.stringify(row));
+  assert.equal(await E.locator('#bluePickSlots > div:nth-child(2) .counter-row').count(), 0, '焦點那格不放小列');
 
-  // 點達瑞斯那格 → 分析區切回達瑞斯
-  await E.click('#bluePickSlots > div:nth-child(1)');
-  await waitPanel('blue', 'Darius');
-  await waitRow('blue', 1);
-
-  // 本局 Ban 掉賈克斯、紅方選走凱能、手動禁用杰西 → 這三隻變灰，順序不變；分段裡出現的也一樣變灰
-  await pick(E, 'blue', 'ban', 0, 'Jax');
+  // 漢默丁格：表上只有伊澤瑞爾 → 其他 4 隻用 OP.GG 補，不重複、不含自己
+  await pick(E, 'red', 'pick', 0, 'Heimerdinger');
   await pick(E, 'red', 'pick', 1, 'Kennen');
+  await waitRow('red', 0);
+  const heimer = await rowInfo('red', 0);
+  assert.deepEqual(heimer.filter(x => x.source === 'table').map(x => x.id), ['Ezreal']);
+  assert.equal(heimer.filter(x => x.source === 'opgg').length, 4);
+  assert.equal(new Set(heimer.map(x => x.id)).size, 5);
+  assert.ok(!heimer.some(x => x.id === 'Heimerdinger'));
+
+  // 本局 Ban 掉賈克斯、紅方選走凱能、手動禁用杰西 → 這三隻變灰
+  await pick(E, 'blue', 'ban', 0, 'Jax');
   await E.fill('#searchInput', '杰西');
   await E.click('#btnBanAll');
   await E.fill('#searchInput', '');
   await E.dispatchEvent('#searchInput', 'input');
+  await waitRow('blue', 0);
+  row = await rowInfo('blue', 0);
+  const blockedNow = new Set(['Kennen', 'Jax', 'Jayce']);
+  row.forEach(x => assert.equal(x.blocked, blockedNow.has(x.id), x.id));
+  assert.match(row.find(x => x.id === 'Jax').title, /不能選：本局已選或已 Ban/);
+  assert.match(row.find(x => x.id === 'Jayce').title, /不能選：已手動禁用/);
+
+  // 下方分析（沒有抽選候選）：看對面已經選的，勝率有數字
   await E.click('#bluePickSlots > div:nth-child(1)');
-  await waitPanel('blue', 'Darius');
-  const blockedNow = new Set(['Darius', 'Heimerdinger', 'Ahri', 'Kennen', 'Jax', 'Jayce']);
-  darius = await panel('blue');
-  assert.deepEqual(darius.list.map(x => x.id).sort(), [...DARIUS_TABLE].sort());
-  assertSorted(darius.list);
-  darius.list.forEach(x => assert.equal(x.blocked, blockedNow.has(x.id), x.id));
-  assert.match(darius.list.find(x => x.id === 'Jax').text, /不能選：本局已選或已 Ban/);
-  assert.match(darius.list.find(x => x.id === 'Jayce').text, /不能選：已手動禁用/);
-  Object.values(darius.tiers).flat().forEach(x => assert.equal(x.blocked, blockedNow.has(x.id), x.id));
+  await E.waitForFunction(() => { const p = document.querySelector('#blueCounterPanel .counter-panel'); return p && p.dataset.champ === 'Darius'; }, null, { timeout: 60000 });
+  const fallbackIds = await E.locator('#blueCounterPanel li[data-vs]').evaluateAll(els => els.map(e => e.dataset.vs));
+  assert.deepEqual(fallbackIds, ['Heimerdinger', 'Kennen']);
+  assert.match(await E.locator('#blueCounterPanel').innerText(), /達瑞斯 對上對面已選/);
 
-  // Game 2（硬全局）：蓋倫的剋星凱能在 Game 1 用過、杰西手動禁用 → 灰掉
-  await E.click('#gameTabs button:has-text("Game 2")');
-  await pick(E, 'blue', 'pick', 0, 'Garen');
-  await waitPanel('blue', 'Garen');
-  const garen = await panel('blue');
-  assert.deepEqual(garen.list.map(x => x.id).sort(), ['Camille', 'Jayce', 'Kayle', 'Kennen', 'Mordekaiser']);
-  assertSorted(garen.list);
-  garen.list.forEach(x => assert.equal(x.blocked, ['Kennen', 'Jayce'].includes(x.id), x.id));
-  assert.match(garen.list.find(x => x.id === 'Kennen').text, /不能選：前幾局用過或 Ban 過/);
+  // 下方分析（各自分配）：只列對面抽到的 3 隻，每隻的勝率＝OP.GG 原始對位；不再有前 5 大剋星／分段
+  await E.evaluate(() => {
+    const d = window.roomState.draft, g = window.roomState.currentGame;
+    d.drawMode = 'split'; d.drawsBlue[g] = []; d.drawsRed[g] = ['Garen', 'Fiora', 'Teemo']; d.draws[g] = ['Garen', 'Fiora', 'Teemo'];
+    syncAndRender();
+  });
+  await E.waitForFunction(() => {
+    const p = document.querySelector('#blueCounterPanel .counter-panel');
+    return p && p.dataset.champ === 'Darius' && p.querySelectorAll('li[data-vs]').length === 3 && !/讀取中/.test(p.innerText);
+  }, null, { timeout: 60000 });
+  const vs = await E.locator('#blueCounterPanel li[data-vs]').evaluateAll(els => els.map(e => ({ id: e.dataset.vs, wr: e.dataset.wr === '' ? null : Number(e.dataset.wr), play: Number(e.dataset.play), text: e.innerText })));
+  const exp = await E.evaluate(() => {
+    const a = window.championsMap.Darius;
+    const list = window.opgg.counters[`${a.numId}:top`].data.counters;
+    return ['Garen', 'Fiora', 'Teemo'].map(id => {
+      const r = list.find(x => String(x.id) === String(window.championsMap[id].numId));
+      return r && r.play > 0 ? { id, wr: r.win / r.play, play: r.play } : { id, wr: laneVsWr('Darius', id), play: 0 };
+    });
+  });
+  assert.deepEqual(vs.map(x => x.id), ['Garen', 'Fiora', 'Teemo']);
+  vs.forEach((x, i) => {
+    assert.equal(x.play, exp[i].play, x.id);
+    assert.ok((x.wr === null && exp[i].wr === null) || Math.abs(x.wr - exp[i].wr) < 1e-9, `${x.id} ${x.wr} vs ${exp[i].wr}`);
+  });
+  assert.ok(exp.some(x => x.play > 0), '至少一隻要是 OP.GG 真實對位數據');
+  const panelText = await E.locator('#blueCounterPanel').innerText();
+  assert.match(panelText, /達瑞斯 對上對面抽到的 3 隻/);
+  assert.ok(!/前 5 大剋星|金牌|翡翠|鑽石/.test(panelText), panelText);
+  assert.equal(await E.locator('#blueCounterPanel li[data-counter], #blueCounterPanel [data-tier]').count(), 0);
+  console.log(`       達瑞斯對面：${vs.map(x => `${x.id} ${x.wr === null ? '—' : (x.wr * 100).toFixed(1) + '%'}`).join('、')}`);
 
-  // 點剋星（分析區、分段、小列）都不會選角
+  // 點分析列不會選角
   const before = await E.evaluate(() => JSON.stringify(window.roomState.games));
-  await E.locator('#blueCounterPanel li[data-counter]').first().click();
-  await E.locator('#blueCounterPanel [data-tier-counter]').first().click();
-  await E.click('#gameTabs button:has-text("Game 1")');
+  await E.locator('#blueCounterPanel li[data-vs]').first().click();
   await E.locator('#bluePickSlots [data-counter]').first().click();
   await E.waitForTimeout(500);
   assert.equal(await E.evaluate(() => JSON.stringify(window.roomState.games)), before);
 
-  // 同一隻英雄只跟 OP.GG 要一次；分段只抓分析區看過的那幾隻
-  const uniq = (l) => [...new Set(l)].sort();
-  const seen = ['?champ=103&pos=mid', '?champ=122&pos=top', '?champ=74&pos=top', '?champ=85&pos=top', '?champ=86&pos=top'];
-  assert.deepEqual(uniq(urls.counters), seen);
-  assert.equal(urls.counters.length, 5, urls.counters.join(' '));
-  assert.deepEqual(uniq(urls.tiers), seen);
-  assert.equal(urls.tiers.length, 5, urls.tiers.join(' '));
+  // 清掉候選；Game 2（硬全局）：蓋倫的剋星凱能在 Game 1 用過、杰西手動禁用 → 灰掉
+  await E.evaluate(() => { const d = window.roomState.draft, g = window.roomState.currentGame; d.drawsRed[g] = []; d.draws[g] = []; syncAndRender(); });
+  await E.click('#gameTabs button:has-text("Game 2")');
+  await pick(E, 'blue', 'pick', 0, 'Garen');
+  await pick(E, 'blue', 'pick', 1, 'Lux');
+  await waitRow('blue', 0);
+  const garen = await rowInfo('blue', 0);
+  assert.deepEqual(garen.map(x => x.id).sort(), ['Camille', 'Jayce', 'Kayle', 'Kennen', 'Mordekaiser']);
+  garen.forEach(x => assert.equal(x.blocked, ['Kennen', 'Jayce'].includes(x.id), x.id));
+  assert.match(garen.find(x => x.id === 'Kennen').title, /不能選：前幾局用過或 Ban 過/);
+
+  // 同一隻英雄只跟 OP.GG 要一次；不再抓分段
+  assert.equal(urls.tiers.length, 0, `不該再抓分段：${urls.tiers.join(' ')}`);
+  assert.equal(new Set(urls.counters).size, urls.counters.length, `有重複請求：${urls.counters.join(' ')}`);
 
   await E.click('#btnUnbanAll'); // 清掉手動禁用（不影響別的房間，保險起見）
+  await E.click('#gameTabs button:has-text("Game 1")');
   await E.click('#bluePickSlots > div:nth-child(1)');
-  await waitPanel('blue', 'Darius');
   await E.setViewportSize({ width: 390, height: 844 });
   const overflow = await E.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 0, `手機寬度超出 ${overflow}px`);
@@ -667,7 +631,7 @@ await test('英雄池抽選：池沒選滿不能抽；抽完 Pick 只顯示候�
   await A.fill('#drawCountInput', '2');
   await A.press('#drawCountInput', 'Tab');
   await A.click(`#draftPanel button[onclick="togglePoolEdit('blue')"]`); // 結束選池
-  await A.click('#btnDrawCands');
+  await drawConfirm(A);
   await A.waitForFunction(() => (window.roomState.draft.draws[3] || []).length === 4, null, { timeout: 10000 });
   const d = await draftOf(A);
   const cands = d.draws[3];
@@ -711,12 +675,12 @@ await test('英雄池抽選：硬全局排除前幾局用過的；改「不強�
     syncAndRender();
   }, free);
   await A.click('#gameTabs button:has-text("Game 4")');
-  await A.click('#btnDrawCands');
+  await drawConfirm(A);
   await waitText(A, '#toastMsg', '抽出 2 隻候選');
   assert.deepEqual((await draftOf(A)).draws[4].sort(), [...free].sort(), '硬全局：Game 1 用過的阿璃、星朵拉不能抽');
   await A.click(`#draftPanel button[onclick="setDraftFearless('standard')"]`);
   await B.waitForFunction(() => window.roomState.fearlessMode === 'standard', null, { timeout: 10000 });
-  await A.click('#btnDrawCands');
+  await drawConfirm(A);
   await A.waitForFunction(() => window.roomState.draft.draws[4].length === 4, null, { timeout: 10000 });
   assert.deepEqual((await draftOf(A)).draws[4].sort(), ['Ahri', 'Syndra', ...free].sort(), '不強制：全部都能抽');
   await A.click('#btnReleaseDraw');
@@ -728,7 +692,7 @@ await test('英雄池抽選：硬全局排除前幾局用過的；改「不強�
   await A.click('#btnShowAll');
   // 各自分配：每方只能選自己那份
   await A.click(`#draftPanel button[onclick="setDrawMode('split')"]`);
-  await A.click('#btnDrawCands');
+  await drawConfirm(A);
   await A.waitForFunction(() => window.roomState.draft.drawsBlue[4].length === 2 && window.roomState.draft.drawsRed[4].length === 2, null, { timeout: 10000 });
   const sp = await draftOf(A);
   // 各自分配是從雙方合併的公用池抽，兩邊各 2 隻、不重複，合起來正好是池裡那 4 隻
@@ -991,6 +955,88 @@ await test('抽選權重：朋友那方抽到 EDGE_ONE 時，The shy 那方剋�
   assert.equal(await B.locator('[data-edge-counter]').count(), 0, '朋友畫面不能有標色');
   await A.screenshot({ path: path.join(ROOT, 'test-results', 'edge-counter.png') });
   await A.evaluate((g) => { const d = window.roomState.draft; d.draws[g] = []; d.drawsBlue[g] = []; d.drawsRed[g] = []; syncAndRender(); }, info.g);
+});
+
+await test('創造者抽選預覽：先看三組不同的、確定前朋友什麼都看不到；可換選、重抽、取消；確定後才同步', async () => {
+  // 固定狀態：1v1、兩邊各 10 隻池（沒有保留英雄）、各自分配、每方 3 隻
+  const g = await A.evaluate(() => {
+    window.roomState.matchMode = '1v1'; window.roomState.fearlessMode = 'standard';
+    window.roomState.manualDisabledChamps = [];
+    const g = window.roomState.currentGame;
+    const ids = window.allChampions.map(c => c.id).filter(id => !['Yasuo', 'Darius', 'Aatrox', 'KSante'].includes(id));
+    const d = window.roomState.draft;
+    d.reps = ['阿蔡', '小胖', '老蔡', '攻訐']; d.blueRep = 0; d.redRep = 1; // 沒人是 The shy → 純隨機
+    d.blueSize = 10; d.redSize = 10; d.bluePool = ids.slice(0, 10); d.redPool = ids.slice(10, 20);
+    d.drawMode = 'split'; d.drawCount = 3;
+    d.draws[g] = []; d.drawsBlue[g] = []; d.drawsRed[g] = [];
+    window.roomState.games[g] = { bluePicks: [null], redPicks: [null], blueBans: [], redBans: [] };
+    window.poolEditSide = null;
+    if (!draftPanelOpen) toggleDraftPanel();
+    syncAndRender();
+    return g;
+  });
+  await B.waitForFunction((g) => window.roomState.draft.redPool.length === 10 && (window.roomState.draft.drawsRed[g] || []).length === 0, g, { timeout: 10000 });
+  const friendDraws = () => B.evaluate((g) => JSON.stringify([window.roomState.draft.draws[g] || [], window.roomState.draft.drawsBlue[g] || [], window.roomState.draft.drawsRed[g] || []]), g);
+  const empty = JSON.stringify([[], [], []]);
+
+  // 按抽選 → 跳出三組，還沒同步
+  await A.click('#btnDrawCands');
+  await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-draw-option]');
+  assert.equal(await A.locator('[data-draw-option]').count(), 3, '要有三組');
+  const opts = await A.evaluate(() => window.drawPreview.options.map(o => ({ blue: o.bySide.blue.slice().sort().join(), red: o.bySide.red.slice().sort().join() })));
+  assert.equal(new Set(opts.map(o => `${o.blue}|${o.red}`)).size, 3, '三組要彼此不同');
+  assert.ok(opts.every(o => o.blue.split(',').length === 3 && o.red.split(',').length === 3));
+  assert.equal(await A.evaluate((g) => (window.roomState.draft.draws[g] || []).length, g), 0, '確定前創造者自己的房間狀態也不能有候選');
+  await A.waitForTimeout(1500);
+  assert.equal(await friendDraws(), empty, '確定前朋友不能看到任何結果');
+  assert.match(await A.locator('#drawPreviewModal').innerText(), /平均勝率/);
+  await A.screenshot({ path: path.join(ROOT, 'test-results', 'draw-preview.png') });
+
+  // 換選第 2 組 → 確定 → 朋友收到的就是第 2 組
+  await A.click('[data-draw-option="1"]');
+  assert.match(await A.locator('#btnDrawConfirm').innerText(), /確定送出第 2 組/);
+  await A.click('#btnDrawConfirm');
+  assert.ok(await A.locator('#drawPreviewModal').evaluate(e => e.classList.contains('hidden')), '確定後視窗關掉');
+  await B.waitForFunction((g) => (window.roomState.draft.drawsBlue[g] || []).length === 3, g, { timeout: 10000 });
+  const got = await draftOf(B);
+  assert.equal([...got.drawsBlue[g]].sort().join(), opts[1].blue);
+  assert.equal([...got.drawsRed[g]].sort().join(), opts[1].red);
+  assert.deepEqual((await draftOf(A)).drawsBlue[g], got.drawsBlue[g]);
+
+  // 取消：什麼都不變（候選還是上一次確定的）
+  await A.click('#btnDrawCands');
+  await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-draw-option]');
+  await A.click('#btnDrawCancel');
+  assert.ok(await A.locator('#drawPreviewModal').evaluate(e => e.classList.contains('hidden')));
+  assert.equal(await A.evaluate(() => window.drawPreview), null);
+  await A.waitForTimeout(800);
+  assert.equal([...(await draftOf(B)).drawsBlue[g]].sort().join(), opts[1].blue, '取消不改動');
+
+  // 重抽三組：視窗還在、同樣是三組不同的；確定後朋友更新成新的那組
+  await A.click('#btnDrawCands');
+  await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-draw-option]');
+  await A.click('#btnDrawReroll');
+  assert.equal(await A.locator('[data-draw-option]').count(), 3);
+  const pick3 = await A.evaluate(() => ({ blue: window.drawPreview.options[2].bySide.blue.slice(), red: window.drawPreview.options[2].bySide.red.slice() }));
+  await A.click('[data-draw-option="2"]');
+  await A.click('#btnDrawConfirm');
+  await B.waitForFunction(([g, b]) => (window.roomState.draft.drawsBlue[g] || []).join() === b, [g, pick3.blue.join()], { timeout: 10000 });
+  assert.deepEqual((await draftOf(B)).drawsRed[g], pick3.red);
+
+  // 預覽期間換局數 → 確定時擋下、不寫進去
+  await A.click('#btnDrawCands');
+  await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-draw-option]');
+  await A.evaluate(() => { window.roomState.currentGame = window.roomState.currentGame === 1 ? 2 : 1; });
+  await A.click('#btnDrawConfirm');
+  await waitText(A, '#toastMsg', '預覽期間換了局數');
+  await A.evaluate((g) => { window.roomState.currentGame = g; syncAndRender(); }, g);
+  assert.deepEqual((await draftOf(A)).drawsRed[g], pick3.red, '換局後那次沒有寫進去');
+
+  // 朋友（非創造者）按抽選沒有預覽，直接抽
+  assert.equal(await A.evaluate(() => window.isCreatorMode), true);
+  assert.equal(await B.evaluate(() => window.isCreatorMode), false);
+  await B.evaluate(() => requestDraw());
+  assert.ok(await B.locator('#drawPreviewModal').evaluate(e => e.classList.contains('hidden')), '朋友不會出預覽');
 });
 
 await test('單機、什麼都還沒選：匯出會提示沒有紀錄', async () => {
