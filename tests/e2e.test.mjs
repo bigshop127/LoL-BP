@@ -370,19 +370,20 @@ await test('隨機（單格）：沒選欄位會提示；照篩選抽、只剩�
   await A.click('#gameTabs button:has-text("Game 1")'); // 換局會取消選取
   await A.click('#btnRandomOne');
   await waitText(A, '#toastMsg', '請先點選');
-  // 上單只留達瑞斯能用（蓋倫本局已被選走）
+  // 上單只留墨菲特能用（蓋倫本局已被選走）
+  const only = await champName(A, 'Malphite');
   await setRole(A, '上單 TOP');
   await A.click('#btnBanAll');
-  await A.fill('#searchInput', '達瑞斯');
+  await A.fill('#searchInput', only);
   await A.click('#btnUnbanAll');
   await A.fill('#searchInput', '');
   await A.dispatchEvent('#searchInput', 'input');
   await A.click('#bluePickSlots > div:nth-child(3)');
   await A.click('#btnRandomOne');
-  await waitText(A, '#toastMsg', '藍方 Pick 3 隨機抽到：達瑞斯（從 1 隻可用的裡面抽）');
-  assert.equal((await gameOf(A, 1)).bluePicks[2], 'Darius');
+  await waitText(A, '#toastMsg', `藍方 Pick 3 隨機抽到：${only}（從 1 隻可用的裡面抽）`);
+  assert.equal((await gameOf(A, 1)).bluePicks[2], 'Malphite');
   await waitText(A, '#displayActiveSlot', '藍方 Pick 4');
-  await waitText(B, '#bluePickSlots', '達瑞斯');
+  await waitText(B, '#bluePickSlots', only);
   await A.click('#btnRandomOne');
   await waitText(A, '#toastMsg', '目前篩選（上單）已經沒有能抽的英雄了');
   assert.equal((await gameOf(A, 1)).bluePicks[3], null, '沒得抽時不能亂填');
@@ -395,7 +396,7 @@ await test('隨機（單格）：從全部可用的抽、跳下一格、格子�
   await A.click('#btnRandomOne');
   await waitText(A, '#toastMsg', '藍方 Pick 4 隨機抽到');
   const first = (await gameOf(A, 1)).bluePicks[3];
-  assert.ok(first && ![...G1_TAKEN, 'Darius'].includes(first), `抽到不能用的 ${first}`);
+  assert.ok(first && ![...G1_TAKEN, 'Malphite'].includes(first), `抽到不能用的 ${first}`);
   assert.ok((await A.locator('#bluePickSlots > div:nth-child(4)').getAttribute('class')).includes('random-flash'));
   await waitText(A, '#displayActiveSlot', '藍方 Pick 5');
   await waitText(B, '#bluePickSlots', await champName(A, first));
@@ -404,7 +405,7 @@ await test('隨機（單格）：從全部可用的抽、跳下一格、格子�
   await A.click('#btnRandomOne');
   await A.waitForFunction((old) => window.roomState.games[1].bluePicks[3] !== old, first, { timeout: 5000 });
   const second = (await gameOf(A, 1)).bluePicks[3];
-  assert.ok(second && ![...G1_TAKEN, 'Darius', first].includes(second), `重抽抽到 ${second}`);
+  assert.ok(second && ![...G1_TAKEN, 'Malphite', first].includes(second), `重抽抽到 ${second}`);
   await waitText(B, '#bluePickSlots', await champName(A, second));
 });
 
@@ -700,7 +701,7 @@ await test('英雄池抽選：硬全局排除前幾局用過的；改「不強�
   const free = await A.evaluate(() => { // 前面幾局完全沒用過、也沒被禁的英雄，抽選結果才不會被隨機補滿影響
     const used = new Set(Object.values(window.roomState.games).flatMap(g => [...g.bluePicks, ...g.redPicks, ...g.blueBans, ...g.redBans]));
     const manual = new Set(window.roomState.manualDisabledChamps);
-    return window.allChampions.map(c => c.id).filter(id => !used.has(id) && !manual.has(id) && !['Ahri', 'Syndra'].includes(id)).slice(-2);
+    return window.allChampions.map(c => c.id).filter(id => !used.has(id) && !manual.has(id) && !['Ahri', 'Syndra'].includes(id) && !EDGE_KEEP.has(id) && !EDGE_ONE.has(id)).slice(-2);
   });
   await A.evaluate(([f1, f2]) => {
     window.roomState.fearlessMode = 'hard';
@@ -761,8 +762,11 @@ await test('英雄池抽選：重置所有局數清掉候選但池與代表保�
 
 await test('抽選權重：代表是 The shy 的那一方抽到克制對面／對線強勢的英雄；換別人就是純隨機；名字大小寫空白不影響', async () => {
   // 紅方池只有蓋倫（一定抽到他），藍方池 4 隻：魔鬥凱薩是表上蓋倫的第一剋星、單挑底分也最高，其餘 3 隻都是表上的劣勢英雄
+  // OP.GG 先換成空資料（只看對位表），結果才不會隨快照／即時勝率變動
   const run = (blueRep, blueName) => A.evaluate(([blueRep, blueName]) => {
     const got = [];
+    const saved = window.opgg.meta;
+    window.opgg.meta = {};
     for (let i = 0; i < 40; i++) {
       const g = window.roomState.currentGame;
       window.roomState.fearlessMode = 'standard';
@@ -777,6 +781,7 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
       drawCandidates();
       got.push(window.roomState.draft.draws[g].filter(id => id !== 'Garen')[0]);
     }
+    window.opgg.meta = saved;
     return got;
   }, [blueRep, blueName]);
 
@@ -797,8 +802,11 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
 
   // 要蓋住不同對手：對面抽到蓋倫＋提莫，挑 2 隻就該是「克制蓋倫的魔鬥凱薩」＋「克制提莫的卡西奧佩婭」
   const cover = await A.evaluate(() => {
+    const saved = window.opgg.meta;
+    window.opgg.meta = {};
     const out = [];
     for (let i = 0; i < 50; i++) out.push(pickWithEdge(['Sion', 'Shen', 'Cassiopeia', 'Ornn', 'Mordekaiser', 'Singed'], 2, ['Garen', 'Teemo']).sort().join('+'));
+    window.opgg.meta = saved;
     return [...new Set(out)];
   });
   assert.deepEqual(cover, ['Cassiopeia+Mordekaiser']);
@@ -807,7 +815,7 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
   await A.evaluate(() => { const d = window.roomState.draft; d.reps[0] = 'The shy'; d.reps[1] = '阿蔡'; d.reps[2] = '小胖'; d.blueRep = 0; d.redRep = 1; });
 });
 
-await test('抽選權重（OP.GG 底分）：對位表沒有的英雄靠 OP.GG 勝率排；沒載到資料就不影響；表上的英雄以對位表為準', async () => {
+await test('抽選權重（OP.GG 底分）：沒連 OP.GG 時用內建快照；勝率換成各路標準分；表上表外的英雄都看勝率', async () => {
   const r = await A.evaluate(() => {
     const saved = window.opgg.meta;
     try {
@@ -820,29 +828,169 @@ await test('抽選權重（OP.GG 底分）：對位表沒有的英雄靠 OP.GG �
       meta[num('Lux')] = { positions: { mid: { wr: 0.50, rr: 0.9, play: 8000 } } };
       meta[num('Jinx')] = { positions: { adc: { wr: 0.45, rr: 0.95, play: 8000 } } };
       meta[num('Garen')] = { positions: { top: { wr: 0.56, rr: 0.9, play: 8000 } } }; // 走上路：不打折
-      window.opgg.meta = null;
-      const none = { base: opggBase(champ('Ahri')), pick: pickWithEdge(['Ahri', 'Lux'], 1, [], (id) => opggBase(champ(id))).length };
+      window.opgg.meta = null; // 朋友那台的狀況：沒有即時資料
+      const snap = { at: OPGG_SNAPSHOT.at, champs: Object.keys(OPGG_SNAPSHOT.m).length, ahri: opggBase(champ('Ahri')), live: opggMetaNow() === SNAPSHOT_META };
       window.opgg.meta = meta;
       const base = (id) => opggBase(champ(id));
-      const tally = (ids, n, opp) => { const t = {}; for (let i = 0; i < 60; i++) { const k = pickWithEdge(ids, n, opp, (id) => base(id)).join('+'); t[k] = (t[k] || 0) + 1; } return t; };
+      const tally = (ids, n, opp) => { const t = {}; for (let i = 0; i < 60; i++) { const k = pickWithEdge(ids, n, opp).join('+'); t[k] = (t[k] || 0) + 1; } return t; };
       return {
-        none, ahri: base('Ahri'), lux: base('Lux'), jinx: base('Jinx'), garen: base('Garen'),
+        snap, ahri: base('Ahri'), lux: base('Lux'), jinx: base('Jinx'), garen: base('Garen'),
         // 表外三隻：每次都該挑 OP.GG 最高的阿璃
         outside: tally(['Lux', 'Jinx', 'Ahri'], 1, []),
-        // 表上的魔鬥凱薩（表底分 3.4）不會被表外的阿璃（OP.GG 加成 ≈1）蓋過
-        inTable: tally(['Ahri', 'Mordekaiser'], 1, []),
-        // 表上被判劣勢的賽恩（表底分 −1.6）不受 OP.GG 影響：就算給他很高勝率，也比不上沒資料的拉克絲
-        weakStays: (() => { meta[num('Sion')] = { positions: { top: { wr: 0.60, rr: 0.9, play: 8000 } } }; return tally(['Sion', 'Lux'], 1, []); })(),
+        // 表上被判劣勢的賽恩，勝率高到 60% 就會贏過沒資料的拉克絲
+        tableToo: (() => { meta[num('Sion')] = { positions: { top: { wr: 0.60, rr: 0.9, play: 8000 } } }; return tally(['Sion', 'Lux'], 1, []); })(),
+        avg: { hi: avgWinRate(['Garen', 'Ahri']), lo: avgWinRate(['Jinx', 'Lux']), none: avgWinRate(['Zed']) },
       };
     } finally { window.opgg.meta = saved; }
   });
-  assert.equal(r.none.base, null, '沒載到 OP.GG 時底分是 null');
-  assert.equal(r.none.pick, 1, '沒資料也要能正常抽');
+  assert.ok(/^\d{4}-\d\d-\d\d$/.test(r.snap.at) && r.snap.champs > 150, `快照要有資料：${JSON.stringify(r.snap)}`);
+  assert.ok(r.snap.live && typeof r.snap.ahri === 'number', '沒即時資料時用快照算底分');
   assert.ok(r.ahri > 0 && r.jinx < 0 && Math.abs(r.lux) < 0.2, `標準分方向：阿璃 ${r.ahri}、燼 ${r.jinx}、拉克絲 ${r.lux}`);
   assert.ok(r.garen > r.ahri * 1.5, `走上路的不打折（蓋倫 ${r.garen} 該明顯大於同勝率打對折的阿璃 ${r.ahri}）`);
   assert.deepEqual(Object.keys(r.outside), ['Ahri'], `表外該挑阿璃：${JSON.stringify(r.outside)}`);
-  assert.deepEqual(Object.keys(r.inTable), ['Mordekaiser'], `表上英雄以對位表為準：${JSON.stringify(r.inTable)}`);
-  assert.deepEqual(Object.keys(r.weakStays), ['Lux'], `表上劣勢英雄不被 OP.GG 翻案：${JSON.stringify(r.weakStays)}`);
+  assert.deepEqual(Object.keys(r.tableToo), ['Sion'], `表上英雄也看勝率：${JSON.stringify(r.tableToo)}`);
+  assert.ok(Math.abs(r.avg.hi - 0.56) < 1e-9 && Math.abs(r.avg.lo - 0.475) < 1e-9 && r.avg.none === 0.5, `平均勝率：${JSON.stringify(r.avg)}`);
+});
+
+await test('抽選權重：保留英雄只會到 The shy 那方、共用抽選誰都不給；對面抽到他好打的先給；平均勝率比對面高；隨機也照這個規則', async () => {
+  const r = await A.evaluate(() => {
+    const saved = window.opgg.meta;
+    window.opgg.meta = null; // 用快照，跟朋友那台算的一樣
+    const keep = [...EDGE_KEEP];
+    const g = window.roomState.currentGame;
+    window.roomState.fearlessMode = 'standard';
+    window.roomState.manualDisabledChamps = [];
+    const d = window.roomState.draft;
+    d.reps[0] = 'The shy'; d.reps[1] = '阿蔡'; d.reps[2] = '小胖'; d.blueRep = 0; d.redRep = 1;
+    const used = getCurrentGameUsedChamps();
+    const others = window.allChampions.map(c => c.id).filter(id => !EDGE_KEEP.has(id) && !used.has(id) && (TOP_COUNTERS[id] || opggBase(window.championsMap[id]) !== null));
+    const favor = [...EDGE_FAVOR].filter(id => !EDGE_KEEP.has(id) && !used.has(id));
+    const shuffled = () => others.filter(id => !EDGE_FAVOR.has(id)).sort(() => Math.random() - 0.5);
+    const res = { splitRuns: 0, redKeep: 0, blueKeep: 0, better: 0, sharedKeep: 0, blueFavor: 0, redFavor: 0 };
+    for (let i = 0; i < 30; i++) {
+      for (const mode of ['split', 'shared']) {
+        const rest = shuffled();
+        d.drawMode = mode; d.drawCount = 3;
+        d.blueSize = 10; d.bluePool = [...keep.slice(0, 2), ...rest.slice(0, 8)];
+        // 朋友的池裡也放保留英雄＋加分英雄
+        d.redSize = 10; d.redPool = [...keep.slice(2), ...favor, ...rest.slice(8, 16 - favor.length)];
+        d.draws[g] = []; d.drawsBlue[g] = []; d.drawsRed[g] = [];
+        drawCandidates();
+        // EDGE_ONE：朋友那方最多一隻，有的話 The shy 那方要有 2 隻以上剛好剋牠
+        const sideDraw = (side) => (mode === 'split' ? d[side === 'blue' ? 'drawsBlue' : 'drawsRed'][g] : d.draws[g].filter(id => d[side + 'Pool'].includes(id)));
+        const ones = sideDraw('red').filter(id => EDGE_ONE.has(id));
+        res.oneMax = Math.max(res.oneMax || 0, ones.length);
+        if (ones.length) {
+          res.oneCases = (res.oneCases || 0) + 1;
+          if (sideDraw('blue').filter(c => hardCounter(c, ones[0])).length >= 2) res.oneCovered = (res.oneCovered || 0) + 1;
+        }
+        if (mode === 'split') {
+          const blue = d.drawsBlue[g], red = d.drawsRed[g];
+          res.splitRuns++;
+          if (red.some(id => EDGE_KEEP.has(id))) res.redKeep++;
+          if (blue.some(id => EDGE_KEEP.has(id))) res.blueKeep++;
+          if (avgWinRate(blue) > avgWinRate(red)) res.better++;
+          res.blueFavor += blue.filter(id => favor.includes(id)).length;
+          res.redFavor += red.filter(id => favor.includes(id)).length;
+        } else if (d.draws[g].some(id => EDGE_KEEP.has(id))) res.sharedKeep++;
+      }
+    }
+    // 對面抽到 target：保留英雄裡對他最好打的那隻要排第一
+    const target = others.find(x => !EDGE_ONE.has(x) && keep.some(k => matchupEdge(k, x) >= HARD_EDGE));
+    const bestKeep = keep.slice().sort((a, b) => matchupEdge(b, target) - matchupEdge(a, target))[0];
+    const firsts = new Set();
+    for (let i = 0; i < 20; i++) firsts.add(pickWithEdge([...keep, 'Garen', 'Mordekaiser', 'Ornn'].filter(id => id !== target), 2, [target])[0]);
+    // 隨機：朋友那方 Pick、任何人的 Ban 都抽不到；The shy 那方 Pick 抽得到；沒人是 The shy 時兩邊都抽不到
+    d.bluePool = []; d.redPool = []; d.draws[g] = []; d.drawsBlue[g] = []; d.drawsRed[g] = [];
+    const keepIn = (side, isPick) => getRandomCandidates(side, new Set(), isPick).filter(c => EDGE_KEEP.has(c.id)).length;
+    const rand = { redPick: keepIn('red', true), bluePick: keepIn('blue', true), ban: keepIn('blue', false) + keepIn('red', false) };
+    d.blueRep = 2;
+    rand.noShy = keepIn('blue', true) + keepIn('red', true);
+    d.blueRep = 0;
+    window.opgg.meta = saved;
+    return { res, target, bestKeep, firsts: [...firsts], rand };
+  });
+  assert.equal(r.res.redKeep, 0, '各自分配：朋友那方抽到保留英雄');
+  assert.equal(r.res.sharedKeep, 0, '共用抽選：候選出現保留英雄');
+  assert.ok(r.res.blueKeep >= r.res.splitRuns * 0.5, `各自分配：保留英雄在池裡時 The shy 那方常拿到（${r.res.blueKeep}/${r.res.splitRuns}）`);
+  assert.ok(r.res.better >= r.res.splitRuns - 2, `各自分配：The shy 那方平均勝率較高 ${r.res.better}/${r.res.splitRuns}`);
+  assert.ok(r.res.blueFavor > 2 * r.res.redFavor, `各自分配：加分英雄多半到 The shy 那方（藍 ${r.res.blueFavor}／紅 ${r.res.redFavor}）`);
+  assert.ok((r.res.oneMax || 0) <= 1, `朋友那方一次抽到 ${r.res.oneMax} 隻 EDGE_ONE`);
+  assert.equal(r.res.oneCovered || 0, r.res.oneCases || 0, `朋友抽到 EDGE_ONE 時 The shy 那方要有 2 隻剋牠（${r.res.oneCovered || 0}/${r.res.oneCases || 0}）`);
+  assert.ok(r.target, '找得到保留英雄好打的對手');
+  assert.deepEqual(r.firsts, [r.bestKeep], `對面是 ${r.target} 時該先給 ${r.bestKeep}：${r.firsts.join(',')}`);
+  assert.deepEqual(r.rand, { redPick: 0, bluePick: 4, ban: 0, noShy: 0 }, `隨機候選：${JSON.stringify(r.rand)}`);
+  // 朋友那方隨機補池也不會補到保留英雄
+  const redPool = await B.evaluate(() => {
+    window.filterRole = 'ALL'; window.filterRange = 'ALL'; document.getElementById('searchInput').value = '';
+    const d = window.roomState.draft; d.redSize = 60; d.redPool = []; d.bluePool = []; randomFillPool('red');
+    return d.redPool.slice(); // 直接看朋友這台補到的池（同步回創造者會被房間快照蓋掉，跟規則無關）
+  });
+  assert.equal(redPool.length, 60, `紅方池補不滿：${redPool.length}`);
+  assert.ok(!redPool.some(id => ['Yasuo', 'Darius', 'Aatrox', 'KSante'].includes(id)), `紅方隨機補池補到保留英雄：${redPool.join(',')}`);
+});
+
+await test('抽選權重：隨機補滿本局時朋友那方 EDGE_ONE 最多一隻、對面有的話 The shy 那方先補 2 隻剋牠；1v1 朋友那方隨機不到', async () => {
+  const P = await openPage('權重隨機');
+  const r = await P.evaluate(() => {
+    window.opgg.meta = null;
+    const d = window.roomState.draft;
+    d.reps = ['The shy', '阿蔡', '小胖', '攻訐']; d.blueRep = 0; d.redRep = 1; d.bluePool = []; d.redPool = [];
+    window.roomState.fearlessMode = 'standard';
+    window.roomState.currentGame = 1;
+    window.filterRole = 'TOP';
+    const run = (mode, times, redFirst) => {
+      const out = { max: 0, cases: 0, covered: 0 };
+      for (let i = 0; i < times; i++) {
+        window.roomState.matchMode = mode;
+        const pc = getPickCount();
+        const redPicks = Array(pc).fill(null);
+        if (redFirst) redPicks[0] = redFirst;
+        window.roomState.games = { 1: { bluePicks: Array(pc).fill(null), redPicks, blueBans: [], redBans: [] } };
+        d.draws[1] = []; d.drawsBlue[1] = []; d.drawsRed[1] = [];
+        randomFillCurrentGame();
+        const G = window.roomState.games[1];
+        const ones = G.redPicks.filter(id => EDGE_ONE.has(id));
+        out.max = Math.max(out.max, ones.length);
+        if (ones.length) { out.cases++; if (G.bluePicks.filter(c => hardCounter(c, ones[0])).length >= 2) out.covered++; }
+      }
+      return out;
+    };
+    return { three: run('3v3', 40), fiora: run('3v3', 20, 'Fiora'), one: run('1v1', 40) };
+  });
+  assert.ok(r.three.max <= 1 && r.three.covered === r.three.cases, `3v3 隨機補滿：${JSON.stringify(r.three)}`);
+  assert.deepEqual(r.fiora, { max: 1, cases: 20, covered: 20 }, `朋友先選了菲歐拉，The shy 那方要補 2 隻剋她：${JSON.stringify(r.fiora)}`);
+  assert.equal(r.one.max, 0, `1v1 朋友那方不該隨機到 EDGE_ONE：${JSON.stringify(r.one)}`);
+  await P.context().close();
+});
+
+await test('抽選權重：朋友那方抽到 EDGE_ONE 時，The shy 那方剋牠的英雄標綠色，只有創造者看得到', async () => {
+  const info = await A.evaluate(() => {
+    const d = window.roomState.draft, g = window.roomState.currentGame;
+    d.reps[0] = 'The shy'; d.reps[1] = '阿蔡'; d.blueRep = 0; d.redRep = 1;
+    const used = getCurrentGameUsedChamps();
+    const free = window.allChampions.map(c => c.id).filter(id => !used.has(id) && !EDGE_KEEP.has(id) && !EDGE_ONE.has(id));
+    const counters = free.filter(id => hardCounter(id, 'Fiora')).slice(0, 2);
+    const plain = free.find(id => !hardCounter(id, 'Fiora') && !counters.includes(id));
+    const reds = free.filter(id => !counters.includes(id) && id !== plain).slice(0, 2);
+    d.drawMode = 'split';
+    d.drawsBlue[g] = [...counters, plain];
+    d.drawsRed[g] = ['Fiora', ...reds];
+    d.draws[g] = [...d.drawsBlue[g], ...d.drawsRed[g]];
+    window.activeSlot = null;
+    syncAndRender();
+    return { counters, plain, g };
+  });
+  assert.equal(info.counters.length, 2, '找得到 2 隻剋菲歐拉的');
+  const marked = await A.$$eval('#bluePickSlots [data-edge-counter]', els => els.map(e => e.closest('[onclick]').getAttribute('onclick').match(/'([^']+)'\)$/)[1]));
+  assert.deepEqual(marked.sort(), [...info.counters].sort(), `藍方候選標綠色的：${marked.join(',')}`);
+  assert.equal(await A.locator('#redPickSlots [data-edge-counter]').count(), 0, '朋友那方的候選不標');
+  assert.ok(await A.locator('#championGrid [data-edge-counter]').count() >= 2, '中間英雄格子也要標');
+  await B.waitForFunction((g) => (window.roomState.draft.drawsRed[g] || [])[0] === 'Fiora', info.g, { timeout: 10000 });
+  await B.evaluate(() => renderAll());
+  assert.equal(await B.locator('[data-edge-counter]').count(), 0, '朋友畫面不能有標色');
+  await A.screenshot({ path: path.join(ROOT, 'test-results', 'edge-counter.png') });
+  await A.evaluate((g) => { const d = window.roomState.draft; d.draws[g] = []; d.drawsBlue[g] = []; d.drawsRed[g] = []; syncAndRender(); }, info.g);
 });
 
 await test('單機、什麼都還沒選：匯出會提示沒有紀錄', async () => {

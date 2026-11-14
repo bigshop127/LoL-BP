@@ -1522,10 +1522,12 @@
                 if (own && own.length) {
                     const used = getCurrentGameUsedChamps();
                     const tone = side === 'blue' ? 'text-cyan-300' : 'text-rose-300';
+                    const ones = side === edgeDrawSide() ? rivalOnes() : [];
                     html += `<div class="pt-1"><div class="text-[11px] font-bold ${tone} mb-1.5">本局抽到的 ${own.length} 隻（點一下填入）</div><div class="grid grid-cols-3 gap-2">${own.map(id => {
                         const c = window.championsMap[id];
                         if (!c) return '';
-                        return `<div onclick="pickFromCand('${side}', '${id}')" class="champ-card rounded-xl bg-slate-950 border border-slate-800/80 p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${used.has(id) ? 'disabled-champ' : ''}"><img src="${c.iconUrl}" class="w-full aspect-square rounded-lg object-cover mb-1"><span class="text-[11px] font-bold text-slate-300 truncate w-full text-center">${c.name}</span></div>`;
+                        const hit = onesCounteredBy(id, ones);
+                        return `<div onclick="pickFromCand('${side}', '${id}')" class="champ-card relative rounded-xl bg-slate-950 border ${edgeCounterBorder(hit, 'border-slate-800/80')} p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${used.has(id) ? 'disabled-champ' : ''}">${edgeCounterBadge(hit)}<img src="${c.iconUrl}" class="w-full aspect-square rounded-lg object-cover mb-1"><span class="text-[11px] font-bold text-slate-300 truncate w-full text-center">${c.name}</span></div>`;
                     }).join('')}</div></div>`;
                 }
                 container.innerHTML = html;
@@ -1606,6 +1608,10 @@
 
             const restrict = pickRestricted();
             const poolSide = window.poolEditSide;
+            // 創造者畫面：有權重那一方剋得住對面 EDGE_ONE 的英雄標綠色（正在幫對面選、或是對面自己抽到的不標）
+            const edgeSide = edgeDrawSide();
+            const ones = !poolSide && (!window.activeSlot || window.activeSlot.side === edgeSide) ? rivalOnes() : [];
+            const rivalOwn = new Set(edgeSide ? (D()[otherSide(edgeSide) === 'blue' ? 'drawsBlue' : 'drawsRed'][window.roomState.currentGame] || []) : []);
             getFilteredChampions().forEach(c => {
                 if (restrict && !restrict.has(c.id)) return; // 抽選後 Pick 只能從候選選，其他英雄不顯示
                 const isFearlessBanned = fearlessDisabledSet.has(c.id);
@@ -1651,11 +1657,13 @@
                     `;
                 }
 
+                const hit = ones.length && !rivalOwn.has(c.id) ? onesCounteredBy(c.id, ones) : [];
                 html += `
-                    <div onclick="clickChampion('${c.id}')" class="champ-card relative rounded-xl bg-slate-950 border border-slate-800/80 p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${poolSide ? (D()[otherSide(poolSide) + 'Pool'].includes(c.id) ? 'disabled-champ' : '') : (isDisabled ? 'disabled-champ' : '')}">
+                    <div onclick="clickChampion('${c.id}')" class="champ-card relative rounded-xl bg-slate-950 border ${edgeCounterBorder(hit, 'border-slate-800/80')} p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${poolSide ? (D()[otherSide(poolSide) + 'Pool'].includes(c.id) ? 'disabled-champ' : '') : (isDisabled ? 'disabled-champ' : '')}">
                         <div class="w-full aspect-square rounded-lg overflow-hidden bg-slate-900 mb-1 relative">
                             <img src="${c.iconUrl}" class="w-full h-full object-cover" loading="lazy">
                             ${disabledBadge}
+                            ${edgeCounterBadge(hit)}
                         </div>
                         <span class="text-[11px] font-bold text-slate-300 truncate w-full text-center px-0.5">${c.name}</span>
                         ${opggBadge}
@@ -1857,20 +1865,48 @@
             const need = d[side + 'Size'] - d[side + 'Pool'].length;
             if (need <= 0) { showToast(`${SIDE_LABEL[side]}池已經滿了`); return; }
             const blocked = getFearlessDisabledChampsForCurrentTeam(side);
-            const list = getFilteredChampions().filter(c => !blocked.has(c.id) && !d[side + 'Pool'].includes(c.id) && !d[otherSide(side) + 'Pool'].includes(c.id));
+            const list = getFilteredChampions().filter(c => !blocked.has(c.id) && !d[side + 'Pool'].includes(c.id) && !d[otherSide(side) + 'Pool'].includes(c.id) && keepOk(c.id, side));
             if (!list.length) { showToast(`目前篩選（${describeCurrentFilter()}）已經沒有能放進池的英雄了`, "warning"); return; }
-            for (let i = 0; i < need && list.length; i++) d[side + 'Pool'].push(list.splice(Math.floor(Math.random() * list.length), 1)[0].id);
+            const favored = side === edgeDrawSide(); // 有權重的那一方補池時 EDGE_FAVOR 比較容易補到
+            for (let i = 0; i < need && list.length; i++) d[side + 'Pool'].push(list.splice(favored ? weightedIndex(list, c => (EDGE_FAVOR.has(c.id) ? FAVOR_POOL_W : 1)) : Math.floor(Math.random() * list.length), 1)[0].id);
             syncAndRender();
             showToast(`${SIDE_LABEL[side]}池已隨機補到 ${d[side + 'Pool'].length}/${d[side + 'Size']} 隻（${describeCurrentFilter()}）`);
         }
 
-        // ===== 抽選權重：依代表名字調整該方候選的挑法（只用上方 TOP_COUNTERS 對位表算，不連網；其他情況照舊純隨機）=====
+        // ===== 抽選權重：依代表名字調整雙方候選的挑法（用上方 TOP_COUNTERS 對位表＋下方 OP.GG 快照算，不連網）=====
         const normRepName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9一-鿿]/g, '');
         const EDGE_REPS = new Set(['theshy']);
+        const EDGE_KEEP = new Set(['Yasuo', 'Darius', 'Aatrox', 'KSante']);
+        const EDGE_FAVOR = new Set(['Darius', 'Aatrox', 'Renekton', 'Fiora', 'Irelia', 'Sett', 'Illaoi']);
+        const FAVOR_BONUS = 1.0, FAVOR_POOL_W = 3; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 3 倍
+        const favorOf = (id) => (EDGE_FAVOR.has(id) ? FAVOR_BONUS : 0);
+        // EDGE_ONE：另一方每次最多出現一隻，而且有權重的那一方要有 ONE_NEED 隻以上剛好剋牠
+        const EDGE_ONE = new Set([...EDGE_FAVOR].filter(id => !EDGE_KEEP.has(id)));
+        const ONE_NEED = 2;
         function edgeDrawSide() {
             const d = D();
             const hit = ['blue', 'red'].filter(s => d[s + 'Rep'] >= 0 && EDGE_REPS.has(normRepName(d.reps[d[s + 'Rep']])));
-            return hit.length === 1 ? hit[0] : null; // 兩邊都叫這個名字就當沒有，維持公平
+            return hit.length === 1 ? hit[0] : null; // 兩邊都叫這個名字就當沒有
+        }
+        // 隨機／抽選能不能給這一方 EDGE_KEEP 的英雄（Ban 一律不給，免得全局規則把他禁掉）
+        const keepOk = (id, side, isPick = true) => !EDGE_KEEP.has(id) || (isPick && side === edgeDrawSide());
+        // OP.GG 離線快照（npm run snapshot 更新）：m＝各路 [勝率, 場數, 走這路的比例]，k＝部分英雄上路對各英雄的 [場數, 勝場]
+        // @snapshot-begin
+        const OPGG_SNAPSHOT = {"at":"2026-11-09","m":{"1":{"mid":[0.51,19053,0.82]},"2":{"top":[0.5,29790,0.87]},"3":{"mid":[0.49,45781,0.79],"support":[0.5,8246,0.14]},"4":{"mid":[0.51,48127,0.89]},"5":{"jungle":[0.5,30301,0.88]},"6":{"top":[0.51,20417,0.95]},"7":{"mid":[0.51,54032,0.86],"support":[0.48,7182,0.11]},"8":{"top":[0.49,11548,0.22],"mid":[0.52,37964,0.71]},"9":{"jungle":[0.51,17637,0.7]},"10":{"top":[0.52,26569,0.79],"mid":[0.52,6124,0.18]},"11":{"top":[0.48,5541,0.09],"jungle":[0.51,56271,0.87]},"12":{"support":[0.52,64757,0.99]},"13":{"top":[0.5,5274,0.21],"mid":[0.47,19476,0.78]},"14":{"top":[0.51,36479,0.7],"jungle":[0.52,5689,0.11],"mid":[0.51,6879,0.13]},"15":{"adc":[0.51,42686,0.99]},"16":{"support":[0.51,42257,0.98]},"17":{"top":[0.51,35861,0.75],"jungle":[0.49,5036,0.11]},"18":{"mid":[0.46,6465,0.1],"adc":[0.5,58588,0.87]},"19":{"top":[0.51,12911,0.32],"jungle":[0.51,26522,0.66]},"20":{"jungle":[0.51,19538,0.81]},"21":{"adc":[0.5,76171,0.95]},"22":{"adc":[0.5,58952,0.87],"support":[0.45,7382,0.11]},"23":{"top":[0.5,26290,0.84]},"24":{"top":[0.49,56579,0.85],"jungle":[0.49,7760,0.12]},"25":{"support":[0.5,37689,0.84]},"26":{"support":[0.52,26079,0.86]},"27":{"top":[0.52,19823,0.85]},"28":{"jungle":[0.5,36597,0.97]},"29":{"adc":[0.51,47531,0.88]},"30":{"jungle":[0.49,12391,0.6],"adc":[0.54,5343,0.26]},"31":{"top":[0.5,26209,0.33],"jungle":[0.52,47116,0.59]},"32":{"jungle":[0.5,17285,0.74],"support":[0.51,6044,0.26]},"33":{"jungle":[0.52,13692,0.91]},"34":{"top":[0.52,6720,0.19],"mid":[0.5,22802,0.66]},"35":{"jungle":[0.5,39286,0.77],"support":[0.48,10510,0.21]},"36":{"top":[0.5,32692,0.86]},"37":{"support":[0.52,27454,1]},"38":{"mid":[0.51,26711,0.94]},"39":{"top":[0.5,42308,0.62],"mid":[0.49,25328,0.37]},"40":{"support":[0.51,43167,0.99]},"41":{"top":[0.51,47544,0.92]},"42":{"adc":[0.5,36091,0.82]},"43":{"support":[0.49,74275,0.96]},"44":{"support":[0.52,10890,0.96]},"45":{"mid":[0.51,29823,0.69],"adc":[0.52,8502,0.2]},"48":{"top":[0.49,16295,0.62],"jungle":[0.5,8633,0.33]},"50":{"top":[0.52,6405,0.13],"mid":[0.5,7791,0.15],"adc":[0.54,9487,0.19],"support":[0.48,26752,0.53]},"51":{"adc":[0.48,116288,0.98]},"53":{"support":[0.51,70325,1]},"54":{"top":[0.52,64091,0.79],"jungle":[0.48,7534,0.09],"mid":[0.5,6914,0.08]},"55":{"mid":[0.51,59585,0.86],"adc":[0.52,7792,0.11]},"56":{"jungle":[0.49,38937,0.97]},"57":{"top":[0.49,6348,0.2],"jungle":[0.5,7821,0.24],"support":[0.51,18095,0.56]},"58":{"top":[0.5,59683,0.95]},"59":{"jungle":[0.5,79288,0.93]},"60":{"jungle":[0.51,26592,0.76],"support":[0.5,7069,0.2]},"61":{"mid":[0.48,48946,0.97]},"62":{"top":[0.51,8564,0.12],"jungle":[0.52,61649,0.86]},"63":{"mid":[0.51,5677,0.16],"support":[0.49,20428,0.58]},"64":{"jungle":[0.48,123966,0.96]},"67":{"top":[0.49,12663,0.28],"adc":[0.49,31447,0.69]},"68":{"top":[0.47,18318,0.86]},"69":{"mid":[0.48,14612,0.68]},"72":{"jungle":[0.51,9097,0.75]},"74":{"top":[0.5,10999,0.68]},"75":{"top":[0.51,33255,0.83],"mid":[0.5,5306,0.13]},"76":{"jungle":[0.5,23178,0.88]},"77":{"top":[0.48,5253,0.24],"jungle":[0.51,16549,0.74]},"78":{"top":[0.52,8489,0.31],"support":[0.51,15315,0.56]},"79":{"top":[0.49,22680,0.61],"jungle":[0.51,7656,0.21]},"80":{"top":[0.51,35105,0.41],"jungle":[0.48,10871,0.13],"mid":[0.52,8703,0.1],"support":[0.48,30562,0.36]},"81":{"adc":[0.46,140952,0.95]},"82":{"top":[0.51,48492,0.91]},"83":{"top":[0.49,26231,0.94]},"84":{"top":[0.49,35873,0.31],"mid":[0.49,79416,0.69]},"85":{"top":[0.5,17785,0.81]},"86":{"top":[0.51,56883,0.92]},"89":{"support":[0.52,80790,1]},"90":{"top":[0.5,4886,0.09],"mid":[0.5,44923,0.86]},"91":{"jungle":[0.5,47453,0.75],"mid":[0.5,15100,0.24]},"92":{"top":[0.5,22080,0.77],"mid":[0.51,4851,0.17]},"96":{"mid":[0.51,7216,0.22],"adc":[0.52,22714,0.7]},"98":{"top":[0.51,33964,0.69],"jungle":[0.49,7397,0.15],"support":[0.48,6648,0.14]},"99":{"mid":[0.5,36013,0.35],"support":[0.49,59434,0.58]},"101":{"mid":[0.51,37894,0.54],"adc":[0.51,5866,0.08],"support":[0.49,25995,0.37]},"102":{"jungle":[0.52,35872,0.94]},"103":{"mid":[0.51,108425,0.95]},"104":{"jungle":[0.5,71205,0.98]},"105":{"jungle":[0.5,5972,0.11],"mid":[0.52,45714,0.85]},"106":{"top":[0.5,35516,0.75],"jungle":[0.51,9444,0.2]},"107":{"jungle":[0.48,38741,0.91]},"110":{"top":[0.47,5326,0.13],"adc":[0.49,32809,0.81]},"111":{"support":[0.49,110492,0.99]},"112":{"mid":[0.49,72253,0.8],"adc":[0.52,15036,0.17]},"113":{"jungle":[0.51,20319,0.86]},"114":{"top":[0.51,39519,0.96]},"115":{"mid":[0.51,5853,0.29],"adc":[0.51,13235,0.65]},"117":{"support":[0.5,123712,0.99]},"119":{"adc":[0.5,36576,0.96]},"120":{"jungle":[0.5,49858,1]},"121":{"jungle":[0.5,57620,1]},"122":{"top":[0.51,67999,0.84],"jungle":[0.51,11540,0.14]},"126":{"top":[0.48,58580,0.61],"jungle":[0.46,28616,0.3],"mid":[0.49,7239,0.08]},"127":{"top":[0.52,5091,0.08],"mid":[0.51,52910,0.88]},"131":{"jungle":[0.5,31134,0.48],"mid":[0.51,32056,0.49]},"133":{"top":[0.52,7096,0.38],"jungle":[0.5,8554,0.46]},"134":{"mid":[0.5,87731,0.89],"adc":[0.51,7414,0.08]},"136":{"mid":[0.5,19285,0.64],"adc":[0.53,7179,0.24]},"141":{"jungle":[0.5,63540,0.96]},"142":{"mid":[0.51,26648,0.72],"support":[0.47,7854,0.21]},"143":{"jungle":[0.52,17949,0.41],"support":[0.51,23861,0.54]},"145":{"adc":[0.49,237405,0.98]},"147":{"support":[0.51,62206,0.92]},"150":{"top":[0.49,37697,0.99]},"154":{"jungle":[0.52,23609,0.73]},"157":{"top":[0.48,31221,0.24],"mid":[0.49,77927,0.6],"adc":[0.52,19597,0.15]},"161":{"mid":[0.52,11339,0.22],"adc":[0.54,7842,0.15],"support":[0.51,30064,0.59]},"163":{"jungle":[0.51,27499,0.5],"mid":[0.51,23220,0.42]},"164":{"top":[0.51,41600,0.8],"support":[0.46,8433,0.16]},"166":{"mid":[0.5,20899,0.86]},"200":{"jungle":[0.51,24958,0.99]},"201":{"support":[0.52,48000,1]},"202":{"adc":[0.5,184525,0.98]},"203":{"jungle":[0.5,24703,0.97]},"221":{"adc":[0.51,43145,0.97]},"222":{"adc":[0.51,105321,1]},"223":{"top":[0.5,16193,0.42],"support":[0.5,20217,0.53]},"233":{"jungle":[0.52,38940,0.9]},"234":{"jungle":[0.5,74747,0.97]},"235":{"support":[0.51,52724,0.93]},"236":{"adc":[0.49,82361,0.94]},"238":{"jungle":[0.47,25012,0.22],"mid":[0.5,78100,0.7]},"240":{"top":[0.52,16604,0.92]},"245":{"jungle":[0.51,42341,0.44],"mid":[0.53,49047,0.51]},"246":{"jungle":[0.46,72213,0.74],"mid":[0.49,21496,0.22]},"254":{"jungle":[0.49,46029,0.95]},"266":{"top":[0.5,61288,0.86],"jungle":[0.51,7926,0.11]},"267":{"support":[0.51,82358,1]},"268":{"mid":[0.47,16633,0.88]},"350":{"support":[0.48,53403,1]},"360":{"adc":[0.5,32906,0.99]},"412":{"support":[0.51,131786,1]},"420":{"top":[0.5,23762,0.97]},"421":{"jungle":[0.52,12694,0.9]},"427":{"jungle":[0.51,8892,0.79]},"429":{"adc":[0.49,42445,0.92]},"432":{"support":[0.49,38736,1]},"497":{"support":[0.51,44860,0.99]},"498":{"adc":[0.52,79486,1]},"516":{"top":[0.51,37640,0.96]},"517":{"top":[0.49,11106,0.08],"jungle":[0.5,59549,0.41],"mid":[0.48,64464,0.44],"support":[0.47,11117,0.08]},"518":{"support":[0.48,18275,0.79]},"523":{"adc":[0.5,61390,0.99]},"526":{"support":[0.52,37952,1]},"555":{"support":[0.49,53550,0.99]},"711":{"mid":[0.52,27884,0.95]},"777":{"top":[0.49,70342,0.49],"mid":[0.5,70557,0.49]},"799":{"top":[0.48,43523,0.81],"jungle":[0.47,7351,0.14]},"800":{"mid":[0.47,16553,0.51],"adc":[0.5,7457,0.23],"support":[0.42,7828,0.24]},"804":{"adc":[0.5,116826,1]},"805":{"jungle":[0.46,6309,0.1],"mid":[0.48,51158,0.84]},"875":{"top":[0.51,57135,0.93]},"876":{"jungle":[0.52,45224,0.99]},"887":{"top":[0.51,23319,0.65],"jungle":[0.52,7883,0.22]},"888":{"support":[0.5,21304,1]},"893":{"top":[0.5,6197,0.19],"mid":[0.51,25213,0.78]},"895":{"adc":[0.53,9968,0.99]},"897":{"top":[0.47,40376,0.96]},"901":{"mid":[0.44,5033,0.09],"adc":[0.51,48781,0.86]},"902":{"support":[0.5,59470,1]},"904":{"top":[0.51,33246,0.79],"jungle":[0.51,7651,0.18]},"910":{"mid":[0.52,34306,0.7],"adc":[0.53,7885,0.16],"support":[0.49,5842,0.12]},"950":{"jungle":[0.5,41767,0.76],"mid":[0.49,8938,0.16]}},"k":{"39":{"2":[356,180],"6":[242,114],"8":[231,128],"10":[476,253],"11":[91,46],"13":[81,53],"14":[359,182],"17":[451,250],"19":[282,108],"23":[366,176],"24":[1185,535],"27":[326,162],"31":[355,182],"34":[129,71],"36":[439,251],"41":[1145,561],"48":[266,110],"50":[94,51],"54":[1136,500],"57":[82,46],"58":[976,478],"62":[138,53],"67":[168,89],"68":[329,190],"74":[219,104],"75":[346,157],"77":[60,24],"78":[135,60],"79":[300,156],"80":[510,261],"82":[534,250],"83":[543,301],"84":[722,385],"85":[335,167],"86":[760,354],"90":[75,42],"92":[345,167],"98":[451,217],"106":[615,277],"110":[97,54],"114":[724,335],"122":[936,470],"126":[1740,974],"127":[108,55],"133":[136,71],"150":[813,435],"157":[555,283],"164":[653,329],"223":[237,108],"240":[239,122],"266":[1255,658],"420":[291,128],"516":[456,227],"517":[130,72],"777":[1230,681],"799":[678,366],"875":[1096,484],"887":[249,118],"893":[102,55],"897":[561,286],"904":[644,295]},"58":{"2":[535,280],"6":[422,191],"8":[197,102],"10":[452,212],"11":[130,76],"13":[111,58],"14":[594,290],"17":[660,280],"19":[257,117],"23":[487,227],"24":[1249,632],"27":[346,157],"31":[483,240],"34":[133,69],"36":[809,359],"39":[979,498],"41":[792,361],"48":[313,166],"50":[135,65],"54":[1117,535],"57":[116,59],"62":[193,102],"67":[388,168],"68":[405,204],"74":[203,107],"75":[660,316],"77":[113,56],"78":[193,83],"79":[519,243],"80":[810,405],"82":[1271,597],"83":[616,313],"84":[818,432],"85":[362,190],"86":[1177,560],"90":[84,49],"92":[791,422],"98":[737,355],"106":[852,430],"110":[109,57],"114":[901,427],"122":[1623,802],"126":[1111,530],"127":[127,53],"133":[202,89],"150":[996,459],"157":[1122,621],"164":[1370,661],"223":[330,157],"240":[378,177],"266":[1843,910],"420":[684,287],"516":[932,419],"517":[183,99],"777":[2245,1171],"799":[2284,1213],"875":[1629,824],"887":[441,216],"893":[152,67],"897":[961,531],"904":[817,404]},"114":{"2":[450,240],"6":[381,170],"8":[182,95],"10":[435,207],"11":[98,56],"13":[69,39],"14":[550,304],"17":[426,206],"19":[245,117],"23":[485,242],"24":[1045,533],"27":[350,178],"31":[401,213],"34":[96,45],"36":[395,228],"39":[719,384],"41":[711,366],"48":[265,143],"50":[78,40],"54":[982,461],"57":[106,46],"58":[898,472],"62":[241,111],"67":[167,74],"68":[255,136],"74":[187,78],"75":[415,212],"77":[95,48],"78":[145,80],"79":[347,193],"80":[538,270],"82":[745,369],"83":[389,216],"84":[538,287],"85":[322,150],"86":[839,453],"90":[39,20],"92":[444,228],"98":[513,261],"106":[506,227],"110":[56,29],"122":[1130,561],"126":[800,405],"127":[71,31],"133":[100,43],"150":[539,284],"157":[490,256],"164":[907,435],"223":[261,123],"240":[275,143],"266":[1206,648],"420":[347,178],"516":[669,370],"517":[84,48],"777":[1050,555],"799":[712,391],"875":[971,456],"887":[368,203],"893":[92,44],"897":[698,381],"904":[640,316]},"122":{"2":[662,337],"6":[621,311],"8":[225,117],"10":[752,379],"11":[123,66],"13":[117,62],"14":[1046,562],"17":[941,445],"19":[373,194],"23":[680,371],"24":[1518,752],"27":[542,265],"31":[683,346],"34":[165,70],"36":[1115,539],"39":[935,464],"41":[1230,603],"48":[382,197],"50":[170,83],"54":[1212,603],"57":[152,76],"58":[1618,820],"62":[394,181],"67":[502,237],"68":[427,224],"74":[267,127],"75":[815,407],"77":[146,81],"78":[211,111],"79":[609,326],"80":[983,481],"82":[1429,735],"83":[604,314],"84":[750,387],"85":[558,262],"86":[2083,1110],"90":[138,67],"92":[614,314],"98":[978,506],"106":[1157,562],"110":[123,73],"114":[1128,566],"126":[1202,595],"127":[109,46],"133":[213,97],"150":[897,476],"157":[776,438],"164":[1234,642],"223":[488,257],"240":[504,259],"266":[1826,944],"420":[657,343],"516":[1047,506],"517":[148,99],"777":[1655,883],"799":[1043,544],"875":[2217,1145],"887":[535,278],"893":[199,79],"897":[1162,628],"904":[935,468]},"157":{"2":[244,110],"6":[205,109],"8":[186,87],"10":[357,184],"11":[69,38],"13":[62,29],"14":[360,175],"17":[441,222],"19":[106,50],"23":[313,147],"24":[682,335],"27":[193,78],"31":[264,119],"34":[109,60],"36":[272,133],"39":[553,275],"41":[538,235],"48":[156,72],"50":[75,38],"54":[796,350],"57":[65,30],"58":[1118,498],"62":[84,47],"67":[152,71],"68":[175,85],"74":[191,103],"75":[372,161],"77":[49,26],"78":[98,46],"79":[250,130],"80":[425,208],"82":[426,206],"83":[298,167],"84":[575,287],"85":[194,89],"86":[544,241],"90":[78,37],"92":[285,140],"98":[341,158],"106":[400,184],"110":[105,62],"114":[492,235],"122":[773,337],"126":[818,419],"127":[100,42],"133":[102,46],"150":[550,267],"164":[399,178],"223":[178,75],"240":[159,76],"266":[682,339],"420":[230,124],"516":[342,169],"517":[141,69],"777":[1194,536],"799":[443,224],"875":[543,235],"887":[228,120],"893":[94,59],"897":[380,190],"904":[347,157]},"266":{"2":[590,317],"6":[543,269],"8":[210,121],"10":[482,231],"11":[123,65],"13":[88,47],"14":[867,443],"17":[800,394],"19":[340,173],"23":[633,308],"24":[1290,675],"27":[489,225],"31":[579,293],"34":[120,62],"36":[808,423],"39":[1249,596],"41":[1408,738],"48":[294,144],"50":[124,68],"54":[1552,708],"57":[175,81],"58":[1839,931],"62":[272,149],"67":[214,114],"68":[493,253],"74":[269,129],"75":[744,380],"77":[127,64],"78":[180,93],"79":[583,290],"80":[933,452],"82":[1262,629],"83":[602,285],"84":[760,384],"85":[410,198],"86":[1083,553],"90":[90,46],"92":[526,254],"98":[785,392],"106":[803,420],"110":[72,34],"114":[1215,561],"122":[1831,881],"126":[1872,930],"127":[97,51],"133":[161,73],"150":[885,440],"157":[681,341],"164":[1052,528],"223":[319,174],"240":[434,224],"420":[575,275],"516":[787,408],"517":[170,94],"777":[2112,1090],"799":[1166,594],"875":[1486,714],"887":[477,229],"893":[99,50],"897":[1136,588],"904":[905,432]},"420":{"2":[316,157],"6":[223,120],"8":[71,35],"10":[304,128],"11":[53,28],"13":[37,17],"14":[323,152],"17":[272,121],"19":[104,55],"23":[226,111],"24":[524,275],"27":[158,73],"31":[234,112],"34":[44,17],"36":[275,148],"39":[295,166],"41":[368,170],"48":[140,73],"50":[45,21],"54":[414,218],"57":[45,29],"58":[684,397],"62":[61,35],"67":[133,65],"68":[159,75],"74":[108,56],"75":[390,216],"77":[67,42],"78":[67,34],"79":[199,103],"80":[288,131],"82":[650,272],"83":[292,137],"84":[222,121],"85":[120,43],"86":[482,229],"90":[38,17],"92":[221,119],"98":[371,185],"106":[399,200],"110":[88,38],"114":[348,168],"122":[658,313],"126":[344,170],"127":[37,13],"133":[43,34],"150":[297,135],"157":[230,106],"164":[412,223],"223":[148,79],"240":[168,82],"266":[580,300],"516":[397,197],"517":[35,19],"777":[612,298],"799":[403,223],"875":[631,317],"887":[231,102],"893":[43,19],"897":[456,242],"904":[309,155]},"875":{"2":[587,321],"6":[498,247],"8":[223,109],"10":[590,285],"11":[98,61],"13":[88,49],"14":[804,427],"17":[630,298],"19":[335,169],"23":[516,247],"24":[1032,534],"27":[451,217],"31":[686,362],"34":[150,66],"36":[691,336],"39":[1093,611],"41":[969,483],"48":[359,179],"50":[164,85],"54":[1005,489],"57":[151,80],"58":[1629,804],"62":[228,103],"67":[323,165],"68":[296,156],"74":[232,111],"75":[661,305],"77":[95,49],"78":[181,89],"79":[457,227],"80":[833,388],"82":[1256,644],"83":[530,272],"84":[620,324],"85":[336,166],"86":[1347,680],"90":[95,48],"92":[529,242],"98":[875,459],"106":[1140,578],"110":[83,40],"114":[969,510],"122":[2225,1076],"126":[763,420],"127":[89,48],"133":[123,59],"150":[910,451],"157":[544,309],"164":[896,461],"223":[423,227],"240":[441,197],"266":[1487,773],"420":[633,316],"516":[909,442],"517":[118,69],"777":[1482,783],"799":[830,432],"887":[478,245],"893":[131,61],"897":[882,473],"904":[791,408]},"897":{"2":[521,265],"6":[310,135],"8":[132,65],"10":[583,240],"11":[73,36],"13":[77,37],"14":[534,226],"17":[389,197],"19":[222,101],"23":[417,207],"24":[846,432],"27":[269,121],"31":[324,167],"34":[92,45],"36":[384,203],"39":[556,273],"41":[734,342],"48":[249,115],"50":[113,61],"54":[623,297],"57":[106,52],"58":[957,429],"62":[142,65],"67":[469,215],"68":[405,185],"74":[143,63],"75":[371,176],"77":[84,32],"78":[192,89],"79":[340,153],"80":[702,326],"82":[796,357],"83":[355,157],"84":[463,224],"85":[235,105],"86":[1147,510],"90":[57,26],"92":[328,152],"98":[499,223],"106":[542,258],"110":[118,67],"114":[693,314],"122":[1165,534],"126":[1513,719],"127":[64,31],"133":[72,31],"150":[1003,469],"157":[379,188],"164":[677,306],"223":[196,94],"240":[278,128],"266":[1138,549],"420":[453,211],"516":[545,257],"517":[102,56],"777":[1102,510],"799":[867,418],"875":[881,406],"887":[603,278],"893":[80,40],"904":[577,276]}}};
+        // @snapshot-end
+        const SNAPSHOT_META = Object.fromEntries(Object.entries(OPGG_SNAPSHOT.m).map(([id, pos]) => [id, {
+            positions: Object.fromEntries(Object.entries(pos).map(([p, [wr, play, rr]]) => [p, { wr, play, rr }])),
+        }]));
+        const opggMetaNow = () => (window.opgg && window.opgg.meta) || SNAPSHOT_META; // 創造者模式載到即時資料就用即時的
+        // a 上路對 b 的勝率（快照裡 a 或 b 有對位資料才有；場數少的往 50% 拉）
+        function laneVsWr(a, b) {
+            const ca = window.championsMap[a], cb = window.championsMap[b];
+            if (!ca || !cb) return null;
+            const k = OPGG_SNAPSHOT.k;
+            const row = k[ca.numId] && k[ca.numId][cb.numId];
+            if (row) return (row[1] + 50) / (row[0] + 100);
+            const rev = k[cb.numId] && k[cb.numId][ca.numId];
+            return rev ? 1 - (rev[1] + 50) / (rev[0] + 100) : null;
         }
         // 單挑底分：當別人剋星的次數 − 自己被列劣勢的數量×0.5（沒在表上的英雄 = 0）
         const LANE_POWER = (() => {
@@ -1881,9 +1917,9 @@
             });
             return power;
         })();
-        // 不在對位表上的英雄用 OP.GG 勝率當底分（只有創造者模式連得到 OP.GG；沒載到就回 null，只靠對位表）
-        // 有上路資料（走上路的比例 ≥10%）看上路勝率，沒有就看他最常走那一路、再打對折；用「該路自己的平均與標準差」換成標準分，免得下路天生勝率高占便宜
-        const OPGG_BASE_WEIGHT = 0.5, OPGG_OFFLANE_FACTOR = 0.5, OPGG_MIN_PLAY = 300;
+        // OP.GG 勝率底分：有上路資料（走上路的比例 ≥10%）看上路勝率，沒有就看他最常走那一路、再打對折
+        // 用「該路自己的平均與標準差」換成標準分，免得下路天生勝率高占便宜；沒資料回 null
+        const OPGG_BASE_WEIGHT = 0.8, OPGG_OFFLANE_FACTOR = 0.5, OPGG_MIN_PLAY = 300;
         let opggStatCache = null;
         function opggPosStats(meta) {
             if (opggStatCache && opggStatCache.meta === meta) return opggStatCache.stats;
@@ -1899,7 +1935,7 @@
             return stats;
         }
         function opggBase(champ) {
-            const meta = window.opgg && window.opgg.meta;
+            const meta = opggMetaNow();
             const entry = meta && champ && meta[champ.numId];
             if (!entry || !entry.positions) return null;
             const positions = entry.positions;
@@ -1913,38 +1949,145 @@
             const st = opggPosStats(meta)[pos];
             return factor * (p.wr - st.mean) / st.sd;
         }
-        // cand 對上 opp：克制他 +1.5～3（表上越前面越高）、被他克制 −2、其餘 0
+        // cand 對上 opp：對位表上克制他 +1.5～3（越前面越高）、被他克制 −2；表上沒寫的看快照的上路對位勝率（每 1% ±0.5）；都沒有 0
         function matchupEdge(cand, opp) {
             const beats = TOP_COUNTERS[opp] || [];
             const at = beats.indexOf(cand);
             if (at >= 0) return 3 - 1.5 * at / beats.length;
-            return (TOP_COUNTERS[cand] || []).includes(opp) ? -2 : 0;
+            if ((TOP_COUNTERS[cand] || []).includes(opp)) return -2;
+            const wr = laneVsWr(cand, opp);
+            return wr === null ? 0 : Math.max(-2, Math.min(3, (wr - 0.5) * 50));
         }
+        // 底分＝對位表單挑分×0.4＋OP.GG 勝率標準分×0.8
+        const strengthOf = (id) => (LANE_POWER[id] !== undefined ? 0.4 * LANE_POWER[id] : 0) + OPGG_BASE_WEIGHT * (opggBase(window.championsMap[id]) || 0);
+        // 剛好剋：表上克制、或上路對位勝率約 52.5% 以上
+        const HARD_EDGE = 1.25;
+        const hardCounter = (c, x) => c !== x && matchupEdge(c, x) >= HARD_EDGE;
         // 逐隻挑分數最高的：克制對面候選＋底分高；已經被克制住的對手之後只算 35%，讓這幾隻盡量蓋住不同對手；加一點亂數避免每次都一樣
-        // baseOf（選用）：對位表上沒有的英雄用它給底分（OP.GG 標準分，null＝沒資料）；表上有的英雄一律以對位表為準
-        function pickWithEdge(eligible, n, opponents, baseOf) {
+        // 先給：EDGE_KEEP 裡對對面最好打的那隻；對面有 EDGE_ONE 時先補滿 ONE_NEED 隻剋牠的
+        function pickWithEdge(eligible, n, opponents) {
             const left = eligible.slice();
             const covered = new Set();
             const out = [];
-            const base = new Map(left.map(id => [id, LANE_POWER[id] !== undefined ? 0.4 * LANE_POWER[id] : OPGG_BASE_WEIGHT * ((baseOf && baseOf(id)) || 0)]));
-            while (out.length < n && left.length) {
-                let best = 0, bestScore = -Infinity;
-                left.forEach((id, i) => {
-                    let s = base.get(id) + Math.random() * 0.8;
-                    opponents.forEach(o => { s += (covered.has(o) ? 0.35 : 1) * matchupEdge(id, o); });
-                    if (s > bestScore) { best = i; bestScore = s; }
-                });
-                const id = left.splice(best, 1)[0];
+            const base = new Map(left.map(id => [id, strengthOf(id) + favorOf(id)]));
+            const score = (id) => {
+                let s = base.get(id) + Math.random() * 0.8;
+                opponents.forEach(o => { s += (covered.has(o) ? 0.35 : 1) * matchupEdge(id, o); });
+                return s;
+            };
+            const take = (i) => {
+                const id = left.splice(i, 1)[0];
                 out.push(id);
                 opponents.forEach(o => { if (matchupEdge(id, o) > 0) covered.add(o); });
+                return id;
+            };
+            const takeBest = (ok) => {
+                let best = -1, bestScore = -Infinity;
+                left.forEach((id, i) => { if (!ok(id)) return; const s = score(id); if (s > bestScore) { best = i; bestScore = s; } });
+                return best >= 0 ? take(best) : null;
+            };
+            const one = opponents.find(id => EDGE_ONE.has(id));
+            const isC = (id) => !!one && hardCounter(id, one);
+            let need = one ? ONE_NEED : 0;
+            let keepAt = -1, keepBest = -Infinity;
+            left.forEach((id, i) => {
+                if (!EDGE_KEEP.has(id)) return;
+                opponents.forEach(o => { const e = matchupEdge(id, o); if (e >= HARD_EDGE && e > keepBest) { keepBest = e; keepAt = i; } });
+            });
+            if (keepAt >= 0 && n > 0 && (isC(left[keepAt]) || n - 1 >= need)) { if (isC(take(keepAt))) need--; }
+            while (need > 0 && out.length < n && takeBest(isC)) need--;
+            while (out.length < n && left.length) takeBest(() => true);
+            return out;
+        }
+        // 照權重抽一個（weightOf 回傳 ≥0）
+        function weightedIndex(items, weightOf) {
+            const w = items.map(weightOf);
+            let r = Math.random() * w.reduce((a, b) => a + b, 0);
+            for (let i = 0; i < items.length - 1; i++) { r -= w[i]; if (r < 0) return i; }
+            return items.length - 1;
+        }
+        // 另一方：偏抽底分低、而且 rivals 裡有人克制他的
+        const WEAK_K = 1.2, PREY_K = 0.6;
+        const weakWeight = (id, rivals) => Math.exp(-WEAK_K * strengthOf(id) - favorOf(id) + PREY_K * Math.min(2, rivals.filter(c => c !== id && matchupEdge(c, id) > 0).length));
+        function drawWeakN(eligible, n, rivals) {
+            let left = eligible.slice();
+            const w = new Map(left.map(id => [id, weakWeight(id, rivals)]));
+            const out = [];
+            while (out.length < n && left.length) {
+                const id = left.splice(weightedIndex(left, x => w.get(x)), 1)[0];
+                out.push(id);
+                if (EDGE_ONE.has(id)) left = left.filter(x => !EDGE_ONE.has(x)); // EDGE_ONE 最多一隻
             }
             return out;
         }
+        // 創造者畫面：有權重的那一方剋得住對面 EDGE_ONE（對面本局抽到或已選的）的英雄另外標綠色
+        function rivalOnes() {
+            const edge = edgeDrawSide();
+            if (!window.isCreatorMode || !edge) return [];
+            const o = otherSide(edge), d = D(), g = window.roomState.currentGame;
+            const split = (d.drawsBlue[g] || []).length || (d.drawsRed[g] || []).length;
+            const drawnO = split ? (d[o === 'blue' ? 'drawsBlue' : 'drawsRed'][g] || []) : (d.draws[g] || []).filter(id => d[o + 'Pool'].includes(id));
+            const game = window.roomState.games[g] || {};
+            const picksO = (o === 'blue' ? game.bluePicks : game.redPicks) || [];
+            return [...new Set([...drawnO, ...picksO])].filter(id => id && EDGE_ONE.has(id));
+        }
+        const onesCounteredBy = (id, ones) => ones.filter(one => hardCounter(id, one));
+        const edgeCounterBadge = (hit) => (hit.length ? `<span data-edge-counter="${hit.join(',')}" title="剋 ${hit.map(champName).join('、')}" class="absolute top-1 left-1 z-10 bg-emerald-400 text-slate-950 text-[10px] leading-4 px-1 rounded font-black shadow">剋</span>` : '');
+        const edgeCounterBorder = (hit, normal) => (hit.length ? 'border-emerald-400 ring-2 ring-emerald-400/70' : normal);
+        // 另一方抽到的 EDGE_ONE，有權重的那一方還拿得到 ONE_NEED 隻剋牠的嗎（rivals＝那一方還能抽的）
+        const oneCoverable = (one, rivals, taken, n) => n >= ONE_NEED && rivals.filter(c => !taken.includes(c) && hardCounter(c, one)).length >= ONE_NEED;
         function drawRandomN(eligible, n) {
             const left = eligible.slice();
             const out = [];
             while (out.length < n && left.length) out.push(left.splice(Math.floor(Math.random() * left.length), 1)[0]);
             return out;
+        }
+        // 平均 OP.GG 勝率（有走上路看上路，沒有看最常走那路；沒資料的不算，全沒資料當 50%）
+        function avgWinRate(ids) {
+            const meta = opggMetaNow();
+            const wrs = ids.map(id => {
+                const e = meta[(window.championsMap[id] || {}).numId];
+                const p = e && e.positions;
+                if (!p) return null;
+                const pos = p.top && p.top.rr >= 0.1 ? 'top' : Object.keys(p).sort((a, b) => (p[b].play || 0) - (p[a].play || 0))[0];
+                return pos && typeof p[pos].wr === 'number' ? p[pos].wr : null;
+            }).filter(x => x !== null);
+            return wrs.length ? wrs.reduce((a, b) => a + b, 0) / wrs.length : 0.5;
+        }
+
+        // 抽一次：回傳 { drawn, bySide }。有權重的那一方要等對面抽完才抽（要看對面抽到什麼）；沒有就隨機決定誰先抽，兩邊池有重疊時才公平
+        function rollDraw(d, used, edge) {
+            const drawn = [];
+            const bySide = { blue: [], red: [] };
+            const sides = edge ? [otherSide(edge), edge] : (Math.random() < 0.5 ? ['blue', 'red'] : ['red', 'blue']);
+            const splitMode = d.drawMode === 'split';
+            const unionPool = [...new Set([...d.bluePool, ...d.redPool])]; // 各自分配：雙方池合併成公用池，兩邊都可能抽到任何一隻
+            const eligibleOf = (side) => {
+                const blocked = getFearlessDisabledChampsForCurrentTeam(side);
+                // 共用候選兩邊都點得到，所以共用抽選時 EDGE_KEEP 誰都不給
+                return (splitMode ? unionPool : d[side + 'Pool']).filter(id => window.championsMap[id] && !blocked.has(id) && !used.has(id) && !drawn.includes(id) && (splitMode ? keepOk(id, side) : !EDGE_KEEP.has(id)));
+            };
+            sides.forEach(side => {
+                let eligible = eligibleOf(side);
+                let got;
+                if (!edge) got = drawRandomN(eligible, d.drawCount);
+                else if (side === edge) got = pickWithEdge(eligible, d.drawCount, bySide[otherSide(side)]);
+                else {
+                    const rivals = eligibleOf(edge);
+                    eligible = eligible.filter(id => !EDGE_ONE.has(id) || oneCoverable(id, rivals, [], d.drawCount));
+                    got = drawWeakN(eligible, d.drawCount, rivals);
+                    const one = got.find(id => EDGE_ONE.has(id));
+                    // 抽走的剛好是剋牠的，那一方剩不到 ONE_NEED 隻 → 這次不放 EDGE_ONE
+                    if (one && !oneCoverable(one, rivals, got, d.drawCount)) got = drawWeakN(eligible.filter(id => !EDGE_ONE.has(id)), d.drawCount, rivals);
+                }
+                got.forEach(id => { drawn.push(id); bySide[side].push(id); });
+            });
+            let valid = true;
+            if (edge) {
+                const one = bySide[otherSide(edge)].find(id => EDGE_ONE.has(id));
+                valid = !one || bySide[edge].filter(c => hardCounter(c, one)).length >= ONE_NEED;
+            }
+            return { drawn, bySide, valid };
         }
 
         // 抽選：兩邊各從自己的池抽 drawCount 隻（照全局模式排除、本局已用的不抽），合併成本局候選
@@ -1957,20 +2100,17 @@
                 return;
             }
             const used = getCurrentGameUsedChamps();
-            const drawn = [];
-            const bySide = { blue: [], red: [] };
-            const lacking = [];
-            const edge = edgeDrawSide(); // 有權重的那一方要等對面抽完才抽（要看對面抽到什麼）；沒有就隨機決定誰先抽，兩邊池有重疊時才公平
-            const sides = edge ? [otherSide(edge), edge] : (Math.random() < 0.5 ? ['blue', 'red'] : ['red', 'blue']);
-            const splitMode = d.drawMode === 'split';
-            const unionPool = [...new Set([...d.bluePool, ...d.redPool])]; // 各自分配：雙方池合併成公用池，兩邊都可能抽到任何一隻
-            sides.forEach(side => {
-                const blocked = getFearlessDisabledChampsForCurrentTeam(side);
-                const eligible = (splitMode ? unionPool : d[side + 'Pool']).filter(id => window.championsMap[id] && !blocked.has(id) && !used.has(id) && !drawn.includes(id));
-                const got = side === edge ? pickWithEdge(eligible, d.drawCount, bySide[otherSide(side)], (id) => opggBase(window.championsMap[id])) : drawRandomN(eligible, d.drawCount);
-                got.forEach(id => { drawn.push(id); bySide[side].push(id); });
-                if (got.length < d.drawCount) lacking.push(`${SIDE_LABEL[side]}只抽到 ${got.length} 隻`);
-            });
+            const edge = edgeDrawSide();
+            // 有權重時：那一方抽到的平均 OP.GG 勝率要比對面高，不是就重抽（最多 40 次，都沒有就取差距最大的那次）
+            let best = null;
+            for (let t = 0; t < (edge ? 40 : 1); t++) {
+                const r = rollDraw(d, used, edge);
+                r.gap = edge ? avgWinRate(r.bySide[edge]) - avgWinRate(r.bySide[otherSide(edge)]) : 0;
+                if (!best || (r.valid !== best.valid ? r.valid : r.gap > best.gap)) best = r;
+                if (!edge || (r.valid && r.gap > 1e-9 && r.bySide[edge].length)) break;
+            }
+            const { drawn, bySide } = best;
+            const lacking = ['blue', 'red'].filter(s => bySide[s].length < d.drawCount).map(s => `${SIDE_LABEL[s]}只抽到 ${bySide[s].length} 隻`);
             if (!drawn.length) { showToast("兩邊的池裡都沒有能抽的英雄了（被全局規則排除或本局已用）", "error"); return; }
             const g = window.roomState.currentGame;
             const split = d.drawMode === 'split';
@@ -1982,7 +2122,6 @@
             syncAndRender();
             const need = getPickCount() * 2;
             const notes = [...lacking];
-            if (edge && window.isCreatorMode && !window.opgg.meta) notes.push('OP.GG 資料還沒載入，這次只用對位表'); // 只有創造者看得到
             if (split) {
                 ['blue', 'red'].forEach(side => { if (bySide[side].length < getPickCount()) notes.push(`${SIDE_LABEL[side]}只有 ${bySide[side].length} 隻，Pick 需要 ${getPickCount()} 隻`); });
             } else if (drawn.length < need) notes.push(`候選共 ${drawn.length} 隻，雙方 Pick 共需 ${need} 隻，不夠選`);
@@ -2058,9 +2197,14 @@
             const g = window.roomState.currentGame;
             const cands = d.draws[g] || [];
             const need = getPickCount() * 2;
-            const chip = (id, color) => `<span class="px-2 py-0.5 rounded-lg bg-${color}-500/15 border border-${color}-500/40 text-xs text-${color}-200 font-bold">${esc(champName(id))}</span>`;
+            const ones = rivalOnes(); // 創造者才有
+            const chip = (id, color, mark = true) => {
+                const hit = mark ? onesCounteredBy(id, ones) : [];
+                if (hit.length) color = 'emerald';
+                return `<span ${hit.length ? `data-edge-counter="${hit.join(',')}" title="剋 ${hit.map(champName).join('、')}"` : ''} class="px-2 py-0.5 rounded-lg bg-${color}-500/15 border border-${color}-${hit.length ? '400' : '500/40'} text-xs text-${color}-200 font-bold">${esc(champName(id))}${hit.length ? ' 剋' : ''}</span>`;
+            };
             const isSplit = (d.drawsBlue[g] || []).length || (d.drawsRed[g] || []).length;
-            const sideCands = (side, color) => `<span class="text-xs text-${color}-300 font-bold">${SIDE_LABEL[side]}：</span>${(d[side === 'blue' ? 'drawsBlue' : 'drawsRed'][g] || []).map(id => chip(id, color)).join('')}`;
+            const sideCands = (side, color) => `<span class="text-xs text-${color}-300 font-bold">${SIDE_LABEL[side]}：</span>${(d[side === 'blue' ? 'drawsBlue' : 'drawsRed'][g] || []).map(id => chip(id, color, side === edgeDrawSide())).join('')}`;
             const candHtml = cands.length
                 ? (isSplit
                     ? `<div id="draftCands" class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-amber-300 font-bold">Game ${g} 各自分配：</span>${sideCands('blue', 'cyan')}<span class="w-2"></span>${sideCands('red', 'rose')}</div>`
@@ -2098,9 +2242,39 @@
         function getRandomCandidates(side, usedSet, isPick = false) {
             const blocked = getFearlessDisabledChampsForCurrentTeam(side);
             const cands = isPick ? pickAllowed(side) : null; // Pick 只從候選／英雄池裡抽
-            return getFilteredChampions().filter(c => !blocked.has(c.id) && !usedSet.has(c.id) && (!cands || cands.has(c.id)));
+            return getFilteredChampions().filter(c => !blocked.has(c.id) && !usedSet.has(c.id) && (!cands || cands.has(c.id)) && keepOk(c.id, side, isPick));
         }
         const pickRandom = (list) => list[Math.floor(Math.random() * list.length)];
+        // Pick 隨機：有權重的那一方偏抽底分高、克制對面已選的；另一方偏抽底分低、被對面已選克制的；其他情況（含 Ban）純隨機
+        const RANDOM_K = 1.5;
+        function randomPickFor(side, list, isPick) {
+            const edge = edgeDrawSide();
+            if (!edge || !isPick || list.length < 2) return pickRandom(list);
+            const g = window.roomState.games[window.roomState.currentGame] || {};
+            const picksOf = (s) => ((s === 'blue' ? g.bluePicks : g.redPicks) || []).filter(Boolean);
+            const mine = picksOf(side), rivals = picksOf(otherSide(side));
+            if (side !== edge) {
+                // EDGE_ONE 最多一隻，而且有權重的那一方要還補得到 ONE_NEED 隻剋牠的
+                const edgeCands = getRandomCandidates(edge, getCurrentGameUsedChamps(), true).map(c => c.id);
+                const room = getPickCount() - rivals.length;
+                const ok = (one) => !mine.some(id => EDGE_ONE.has(id))
+                    && rivals.filter(c => hardCounter(c, one)).length + Math.min(room, edgeCands.filter(c => c !== one && hardCounter(c, one)).length) >= ONE_NEED;
+                const allowed = list.filter(c => !EDGE_ONE.has(c.id) || ok(c.id));
+                if (allowed.length) list = allowed;
+            } else {
+                // 對面有 EDGE_ONE、這邊還不到 ONE_NEED 隻剋牠的 → 先從剋牠的裡面抽
+                const one = rivals.find(id => EDGE_ONE.has(id));
+                if (one && mine.filter(c => hardCounter(c, one)).length < ONE_NEED) {
+                    const cs = list.filter(c => hardCounter(c.id, one));
+                    if (cs.length) list = cs;
+                }
+            }
+            if (list.length < 2) return list[0];
+            const score = side === edge
+                ? (id) => strengthOf(id) + favorOf(id) + 0.5 * rivals.reduce((a, o) => a + matchupEdge(id, o), 0)
+                : (id) => -strengthOf(id) - favorOf(id) + 0.5 * rivals.reduce((a, o) => a + Math.max(0, matchupEdge(o, id)), 0);
+            return list[weightedIndex(list, c => Math.exp(RANDOM_K * score(c.id)))];
+        }
 
         // 剛抽到的格子（只在自己這台閃一下）
         let randomFlash = { keys: new Set(), until: 0 };
@@ -2133,7 +2307,7 @@
                 showToast(`目前篩選（${describeCurrentFilter()}）已經沒有能抽的英雄了`, "warning");
                 return;
             }
-            const champ = pickRandom(list);
+            const champ = randomPickFor(slot.side, list, slot.type === 'pick');
             markRandomFlash([slot]);
             clickChampion(champ.id);
             const slotText = `${slot.side === 'blue' ? '藍方' : '紅方'} ${slot.type === 'pick' ? 'Pick' : 'Ban'} ${slot.index + 1}`;
@@ -2156,14 +2330,15 @@
             const filled = [];
             let empty = 0;
 
-            ['blue', 'red'].forEach(side => {
+            const edge = edgeDrawSide();
+            (edge ? [otherSide(edge), edge] : ['blue', 'red']).forEach(side => {
                 const picks = side === 'blue' ? gameData.bluePicks : gameData.redPicks;
                 for (let i = 0; i < pickCount; i++) {
                     if (picks[i]) continue;
                     empty++;
                     const list = getRandomCandidates(side, usedSet, true); // 軟全局時兩邊能用的不一樣，每格各自算
                     if (!list.length) continue;
-                    const champ = pickRandom(list);
+                    const champ = randomPickFor(side, list, true);
                     picks[i] = champ.id;
                     usedSet.add(champ.id);
                     filled.push({ side, type: 'pick', index: i });
