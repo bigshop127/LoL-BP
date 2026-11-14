@@ -1851,7 +1851,7 @@
         const normRepName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9一-鿿]/g, '');
         const EDGE_REPS = new Set(['theshy']);
         const EDGE_KEEP = new Set(['Yasuo', 'Darius', 'Aatrox', 'KSante']);
-        const EDGE_FAVOR = new Set(['Darius', 'Aatrox', 'Renekton', 'Fiora', 'Irelia', 'Sett', 'Illaoi']);
+        const EDGE_FAVOR = new Set(['Darius', 'Aatrox', 'Renekton', 'Fiora', 'Yasuo', 'Sett', 'Illaoi']);
         const PICK_TEMP = 2.5; // 有權重那一方挑人的隨機程度：越大越分散
         const FAVOR_BONUS = 1.0, FAVOR_POOL_W = 5; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 5 倍
         const FAVOR_DRAW_W = 5, FAVOR_DRAW_AVOID = 0.25; // 抽選時 EDGE_FAVOR 在有權重那一方的挑中權重再 ×5，另一方再 ×0.25
