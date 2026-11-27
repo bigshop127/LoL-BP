@@ -2035,17 +2035,19 @@
         }
 
         // 抽一次：回傳 { drawn, bySide }。有權重的那一方要等對面抽完才抽（要看對面抽到什麼）；沒有就隨機決定誰先抽，兩邊池有重疊時才公平
+        // 這一方抽選時能抽的（taken＝這次已經被抽走的）
+        function drawEligible(d, used, side, taken) {
+            const splitMode = d.drawMode === 'split';
+            const blocked = getFearlessDisabledChampsForCurrentTeam(side);
+            // 各自分配：雙方池合併成公用池，兩邊都可能抽到任何一隻；共用候選兩邊都點得到，所以共用抽選時 EDGE_KEEP 誰都不給
+            const src = splitMode ? [...new Set([...d.bluePool, ...d.redPool])] : d[side + 'Pool'];
+            return src.filter(id => window.championsMap[id] && !blocked.has(id) && !used.has(id) && !taken.includes(id) && (splitMode ? keepOk(id, side) : !EDGE_KEEP.has(id)));
+        }
         function rollDraw(d, used, edge) {
             const drawn = [];
             const bySide = { blue: [], red: [] };
             const sides = edge ? [otherSide(edge), edge] : (Math.random() < 0.5 ? ['blue', 'red'] : ['red', 'blue']);
-            const splitMode = d.drawMode === 'split';
-            const unionPool = [...new Set([...d.bluePool, ...d.redPool])]; // 各自分配：雙方池合併成公用池，兩邊都可能抽到任何一隻
-            const eligibleOf = (side) => {
-                const blocked = getFearlessDisabledChampsForCurrentTeam(side);
-                // 共用候選兩邊都點得到，所以共用抽選時 EDGE_KEEP 誰都不給
-                return (splitMode ? unionPool : d[side + 'Pool']).filter(id => window.championsMap[id] && !blocked.has(id) && !used.has(id) && !drawn.includes(id) && (splitMode ? keepOk(id, side) : !EDGE_KEEP.has(id)));
-            };
+            const eligibleOf = (side) => drawEligible(d, used, side, drawn);
             sides.forEach(side => {
                 let eligible = eligibleOf(side);
                 let got;
@@ -2143,13 +2145,65 @@
             if (!window.isCreatorMode) { drawCandidates(); return; }
             openDrawPreview();
         }
-        function openDrawPreview() {
+        // 重抽三組時第 4 組（自選）保留原樣（keepCustom）
+        function openDrawPreview(keepCustom = false) {
             const p = drawPrecheck();
             if (!p) return;
             const options = makeDrawOptions(p.d, p.used, p.edge);
             if (!options.length) { showToast("兩邊的池裡都沒有能抽的英雄了（被全局規則排除或本局已用）", "error"); return; }
-            window.drawPreview = { options, picked: 0, game: window.roomState.currentGame };
+            const old = window.drawPreview;
+            const game = window.roomState.currentGame;
+            const keep = keepCustom && old && old.custom && old.game === game;
+            window.drawPreview = { options, picked: keep ? old.picked : 0, game, custom: keep ? old.custom : makeCustom(p, p.edge || 'blue') };
             renderDrawPreview();
+        }
+        // ===== 第 4 組：自己那一方自選，對面照一般抽選規則先抽好（看得到對面再挑）=====
+        function rollCustomOpp(p, side) {
+            return bestRoll(p.d, p.used, p.edge).bySide[otherSide(side)].slice();
+        }
+        function makeCustom(p, side) {
+            return { side, opp: rollCustomOpp(p, side), mine: [] };
+        }
+        function customChoices() {
+            const c = window.drawPreview.custom;
+            return drawEligible(D(), getCurrentGameUsedChamps(), c.side, c.opp);
+        }
+        const customNeed = () => Math.min(D().drawCount, customChoices().length);
+        function setCustomSide(side) {
+            const pv = window.drawPreview;
+            if (!pv || pv.custom.side === side) return;
+            const p = drawPrecheck();
+            if (!p) return;
+            pv.custom = makeCustom(p, side);
+            pv.picked = 3;
+            renderDrawPreview();
+        }
+        function rerollCustomOpp() {
+            const pv = window.drawPreview;
+            const p = pv && drawPrecheck();
+            if (!p) return;
+            const c = pv.custom;
+            c.opp = rollCustomOpp(p, c.side);
+            c.mine = c.mine.filter(id => !c.opp.includes(id));
+            pv.picked = 3;
+            renderDrawPreview();
+        }
+        function toggleCustomPick(id) {
+            const pv = window.drawPreview;
+            if (!pv) return;
+            const c = pv.custom;
+            pv.picked = 3;
+            if (c.mine.includes(id)) c.mine = c.mine.filter(x => x !== id);
+            else if (c.mine.length < D().drawCount && customChoices().includes(id)) c.mine.push(id);
+            else if (c.mine.length >= D().drawCount) showToast(`最多選 ${D().drawCount} 隻，先點掉一隻再換`, "warning");
+            renderDrawPreview();
+        }
+        function customResult() {
+            const c = window.drawPreview.custom;
+            const bySide = { blue: [], red: [] };
+            bySide[c.side] = c.mine.slice();
+            bySide[otherSide(c.side)] = c.opp.slice();
+            return { drawn: [...bySide.blue, ...bySide.red], bySide };
         }
         function pickDrawOption(i) {
             if (!window.drawPreview) return;
@@ -2163,7 +2217,8 @@
         function confirmDrawPreview() {
             const pv = window.drawPreview;
             if (!pv) return;
-            const best = pv.options[pv.picked];
+            if (pv.picked === 3 && pv.custom.mine.length < customNeed()) { showToast(`第 4 組還要再選 ${customNeed() - pv.custom.mine.length} 隻`, "warning"); return; }
+            const best = pv.picked === 3 ? customResult() : pv.options[pv.picked];
             closeDrawPreview();
             if (pv.game !== window.roomState.currentGame) { showToast("預覽期間換了局數，這組沒有送出，請重新抽選", "warning"); return; }
             applyDraw(best);
@@ -2186,15 +2241,49 @@
                 return `<div data-draw-option="${i}" onclick="pickDrawOption(${i})" class="cursor-pointer rounded-xl border-2 ${on ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-slate-950/60 hover:border-slate-600'} p-3 space-y-2">
                     <div class="flex items-center gap-2"><span class="text-sm font-black ${on ? 'text-indigo-300' : 'text-slate-300'}">第 ${i + 1} 組</span>${on ? '<span class="text-[10px] px-1.5 rounded bg-indigo-500 text-white font-bold">已選</span>' : ''}</div>
                     ${body}</div>`;
-            }).join('');
+            }).join('') + renderCustomCard(pv, d, split, row, repOf);
             document.getElementById('drawPreviewBody').innerHTML = `
                 <div class="space-y-2.5">${cards}</div>
                 <div class="mt-4 flex flex-wrap items-center gap-2">
-                    <button id="btnDrawConfirm" onclick="confirmDrawPreview()" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-sm shadow"><i class="fa-solid fa-check"></i> 確定送出第 ${pv.picked + 1} 組</button>
-                    <button id="btnDrawReroll" onclick="openDrawPreview()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"><i class="fa-solid fa-rotate"></i> 重抽三組</button>
+                    <button id="btnDrawConfirm" onclick="confirmDrawPreview()" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-sm shadow"><i class="fa-solid fa-check"></i> 確定送出第 ${pv.picked + 1} 組${pv.picked === 3 && pv.custom.mine.length < customNeed() ? `（還差 ${customNeed() - pv.custom.mine.length} 隻）` : ''}</button>
+                    <button id="btnDrawReroll" onclick="openDrawPreview(true)" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700"><i class="fa-solid fa-rotate"></i> 重抽三組</button>
                     <button id="btnDrawCancel" onclick="closeDrawPreview()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs border border-slate-700">取消</button>
                 </div>`;
             modal.classList.remove('hidden');
+        }
+        // 第 4 組卡片：上面是對面抽到的，下面是自己這方可選的英雄（點一下選、再點取消），剛好剋對面的標「剋」
+        function renderCustomCard(pv, d, split, row, repOf) {
+            const c = pv.custom, on = pv.picked === 3, me = c.side, opp = otherSide(me);
+            const tone = { blue: 'text-cyan-300', red: 'text-rose-300' };
+            const need = customNeed();
+            const choices = customChoices();
+            const hitsOf = (id) => c.opp.filter(o => hardCounter(id, o));
+            const sorted = choices.slice().sort((a, b) => (c.mine.includes(b) - c.mine.includes(a)) || (hitsOf(b).length - hitsOf(a).length) || champName(a).localeCompare(champName(b), 'zh-Hant'));
+            const pickChip = (id) => {
+                const ch = window.championsMap[id];
+                if (!ch) return '';
+                const sel = c.mine.includes(id), hit = hitsOf(id);
+                return `<button type="button" data-custom-pick="${id}" onclick="event.stopPropagation(); toggleCustomPick('${id}')" title="${hit.length ? `剋 ${hit.map(champName).join('、')}` : ''}" class="relative flex flex-col items-center w-[56px] rounded-lg p-0.5 border-2 ${sel ? 'border-indigo-400 bg-indigo-500/20' : 'border-transparent hover:border-slate-600'}">
+                    ${hit.length ? `<span class="absolute top-0 left-0 z-10 bg-emerald-400 text-slate-950 text-[10px] leading-4 px-1 rounded font-black">剋${hit.length > 1 ? hit.length : ''}</span>` : ''}
+                    ${sel ? '<span class="absolute top-0 right-0 z-10 bg-indigo-500 text-white text-[10px] leading-4 px-1 rounded font-black"><i class="fa-solid fa-check"></i></span>' : ''}
+                    <img src="${ch.iconUrl}" alt="" class="w-10 h-10 rounded-md ${sel ? '' : 'opacity-80'}">
+                    <span class="mt-0.5 text-[10px] text-slate-200 truncate max-w-full">${escapeHtml(ch.name)}</span>
+                    <span class="text-[9px] text-slate-500">${(avgWinRate([id]) * 100).toFixed(1)}%</span></button>`;
+            };
+            const sideBtn = (s) => `<button type="button" data-custom-side="${s}" onclick="event.stopPropagation(); setCustomSide('${s}')" class="px-2 py-0.5 rounded text-[11px] font-bold border ${me === s ? 'bg-slate-700 border-slate-500 text-white' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'}">${SIDE_LABEL[s]}</button>`;
+            return `<div data-draw-custom onclick="pickDrawOption(3)" class="cursor-pointer rounded-xl border-2 ${on ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-slate-950/60 hover:border-slate-600'} p-3 space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-sm font-black ${on ? 'text-indigo-300' : 'text-slate-300'}">第 4 組 · 自選</span>${on ? '<span class="text-[10px] px-1.5 rounded bg-indigo-500 text-white font-bold">已選</span>' : ''}
+                    <span class="text-[11px] text-slate-500">自選哪一方</span>${sideBtn('blue')}${sideBtn('red')}
+                </div>
+                ${row(`${SIDE_LABEL[opp]}${repOf(opp)}（抽）`, tone[opp], c.opp)}
+                <div class="flex items-center gap-2">
+                    <button type="button" id="btnCustomOppReroll" onclick="event.stopPropagation(); rerollCustomOpp()" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-slate-700"><i class="fa-solid fa-rotate"></i> 重抽${SIDE_LABEL[opp]}</button>
+                </div>
+                ${row(`${SIDE_LABEL[me]}${repOf(me)}（自選 ${c.mine.length}/${need}）`, tone[me], c.mine)}
+                <div class="text-[11px] text-slate-500">點英雄選進來、再點一下取消；綠色「剋」＝剛好剋${SIDE_LABEL[opp]}抽到的${split ? '' : '（共用模式：雙方都能從候選裡選）'}</div>
+                <div class="flex gap-1 flex-wrap max-h-56 overflow-y-auto">${sorted.length ? sorted.map(pickChip).join('') : '<span class="text-xs text-slate-500">沒有可選的英雄（被全局規則排除或本局已用）</span>'}</div>
+            </div>`;
         }
         function releaseDraw() {
             const g = window.roomState.currentGame;

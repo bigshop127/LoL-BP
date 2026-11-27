@@ -1041,6 +1041,35 @@ await test('創造者抽選預覽：先看三組不同的、確定前朋友什�
   await A.evaluate((g) => { window.roomState.currentGame = g; syncAndRender(); }, g);
   assert.deepEqual((await draftOf(A)).drawsRed[g], pick3.red, '換局後那次沒有寫進去');
 
+  // 第 4 組自選：對面先抽好、自己點 3 隻；沒選滿不能送出；重抽三組時自選保留；送出後朋友收到自選的
+  await A.click('#btnDrawCands');
+  await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-draw-custom]');
+  assert.equal(await A.locator('[data-draw-option]').count(), 3, '隨機的還是三組');
+  await A.click('[data-custom-side="red"]');
+  const opp = await A.evaluate(() => window.drawPreview.custom.opp.slice());
+  assert.equal(opp.length, 3, '對面（藍方）先抽好 3 隻');
+  const chips = await A.$$eval('[data-custom-pick]', els => els.map(e => e.dataset.customPick));
+  assert.ok(chips.length >= 4 && chips.every(id => !opp.includes(id)), '可選的不含對面抽到的');
+  await A.click(`[data-custom-pick="${chips[0]}"]`);
+  await A.click('#btnDrawConfirm');
+  await waitText(A, '#toastMsg', '還要再選 2 隻');
+  assert.ok(await A.locator('#drawPreviewModal').evaluate(e => !e.classList.contains('hidden')), '沒選滿不關視窗');
+  await A.click(`[data-custom-pick="${chips[1]}"]`);
+  await A.click(`[data-custom-pick="${chips[2]}"]`);
+  await A.click(`[data-custom-pick="${chips[2]}"]`); // 再點一下取消
+  assert.equal(await A.evaluate(() => window.drawPreview.custom.mine.length), 2, '再點一下會取消');
+  await A.click(`[data-custom-pick="${chips[3]}"]`);
+  const mine = await A.evaluate(() => window.drawPreview.custom.mine.slice());
+  assert.deepEqual(mine, [chips[0], chips[1], chips[3]]);
+  await A.click('#btnDrawReroll');
+  assert.deepEqual(await A.evaluate(() => window.drawPreview.custom.mine.slice()), mine, '重抽三組不動第 4 組');
+  assert.equal(await A.evaluate(() => window.drawPreview.picked), 3, '還是選第 4 組');
+  assert.match(await A.locator('#btnDrawConfirm').innerText(), /確定送出第 4 組/);
+  await A.screenshot({ path: path.join(ROOT, 'test-results', 'draw-preview-custom.png') });
+  await A.click('#btnDrawConfirm');
+  await B.waitForFunction(([g, r]) => (window.roomState.draft.drawsRed[g] || []).join() === r, [g, mine.join()], { timeout: 10000 });
+  assert.deepEqual((await draftOf(B)).drawsBlue[g], opp, '朋友收到的對面就是預覽那 3 隻');
+
   // 朋友（非創造者）按抽選沒有預覽，直接抽
   assert.equal(await A.evaluate(() => window.isCreatorMode), true);
   assert.equal(await B.evaluate(() => window.isCreatorMode), false);
