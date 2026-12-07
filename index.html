@@ -1852,9 +1852,10 @@
         const EDGE_REPS = new Set(['theshy']);
         const EDGE_KEEP = new Set(['Yasuo', 'Darius', 'Aatrox', 'KSante']);
         const EDGE_FAVOR = new Set(['Darius', 'Aatrox', 'Renekton', 'Fiora', 'Yasuo', 'Sett', 'Illaoi']);
-        const PICK_TEMP = 2.5; // 有權重那一方挑人的隨機程度：越大越分散
-        const FAVOR_BONUS = 1.0, FAVOR_POOL_W = 5; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 5 倍
-        const FAVOR_DRAW_W = 5, FAVOR_DRAW_AVOID = 0.25; // 抽選時 EDGE_FAVOR 在有權重那一方的挑中權重再 ×5，另一方再 ×0.25
+        const PICK_TEMP = 4; // 有權重那一方挑人的隨機程度：越大越分散
+        const FAVOR_BONUS = 0.3, FAVOR_POOL_W = 1.5; // 抽選／隨機時那一方加分、另一方扣分；補池時權重 1.5 倍
+        const FAVOR_DRAW_W = 1.3, FAVOR_DRAW_AVOID = 0.5; // 抽選時 EDGE_FAVOR 在有權重那一方的挑中權重再 ×1.3，另一方 ×0.5
+        const REPEAT_W = 0.3; // 同一系列前幾局已經抽給這一方的，再抽到的機會 ×0.3（分散）
         const favorOf = (id) => (EDGE_FAVOR.has(id) ? FAVOR_BONUS : 0);
         // EDGE_ONE：另一方每次最多出現一隻，而且有權重的那一方要有 ONE_NEED 隻以上剛好剋牠
         const EDGE_ONE = new Set([...EDGE_FAVOR].filter(id => !EDGE_KEEP.has(id)));
@@ -1940,8 +1941,8 @@
         const HARD_EDGE = 1.25;
         const hardCounter = (c, x) => c !== x && matchupEdge(c, x) >= HARD_EDGE;
         // 逐隻挑分數最高的：克制對面候選＋底分高；已經被克制住的對手之後只算 35%，讓這幾隻盡量蓋住不同對手；加一點亂數避免每次都一樣
-        // 先給：EDGE_KEEP 裡對對面最好打的那隻；對面有 EDGE_ONE 時先補滿 ONE_NEED 隻剋牠的
-        function pickWithEdge(eligible, n, opponents) {
+        // 對面有 EDGE_ONE 時先補滿 ONE_NEED 隻剋牠的；seen＝同系列前幾局抽過的（降權）
+        function pickWithEdge(eligible, n, opponents, seen = new Set()) {
             const left = eligible.slice();
             const covered = new Set();
             const out = [];
@@ -1963,17 +1964,11 @@
                 left.forEach((id, i) => { if (ok(id)) cands.push([i, score(id)]); });
                 if (!cands.length) return null;
                 const top = Math.max(...cands.map(c => c[1]));
-                return take(cands[weightedIndex(cands, c => Math.exp((c[1] - top) / PICK_TEMP) * (EDGE_FAVOR.has(left[c[0]]) ? FAVOR_DRAW_W : 1))][0]);
+                return take(cands[weightedIndex(cands, c => Math.exp((c[1] - top) / PICK_TEMP) * (EDGE_FAVOR.has(left[c[0]]) ? FAVOR_DRAW_W : 1) * (seen.has(left[c[0]]) ? REPEAT_W : 1))][0]);
             };
             const one = opponents.find(id => EDGE_ONE.has(id));
             const isC = (id) => !!one && hardCounter(id, one);
             let need = one ? ONE_NEED : 0;
-            let keepAt = -1, keepBest = -Infinity;
-            left.forEach((id, i) => {
-                if (!EDGE_KEEP.has(id)) return;
-                opponents.forEach(o => { const e = matchupEdge(id, o); if (e >= HARD_EDGE && e > keepBest) { keepBest = e; keepAt = i; } });
-            });
-            if (keepAt >= 0 && n > 0 && (isC(left[keepAt]) || n - 1 >= need)) { if (isC(take(keepAt))) need--; }
             while (need > 0 && out.length < n && takeBest(isC)) need--;
             while (out.length < n && left.length) takeBest(() => true);
             return out;
@@ -2043,6 +2038,16 @@
             const src = splitMode ? [...new Set([...d.bluePool, ...d.redPool])] : d[side + 'Pool'];
             return src.filter(id => window.championsMap[id] && !blocked.has(id) && !used.has(id) && !taken.includes(id) && (splitMode ? keepOk(id, side) : !EDGE_KEEP.has(id)));
         }
+        // 這一方在同一系列前幾局抽到過的候選
+        function drawnBefore(d, side) {
+            const seen = new Set();
+            for (let g = 0; g < window.roomState.currentGame; g++) {
+                const own = (d[side === 'blue' ? 'drawsBlue' : 'drawsRed'] || {})[g] || [];
+                const list = own.length ? own : ((d.draws || {})[g] || []).filter(id => (d[side + 'Pool'] || []).includes(id));
+                list.forEach(id => seen.add(id));
+            }
+            return seen;
+        }
         function rollDraw(d, used, edge) {
             const drawn = [];
             const bySide = { blue: [], red: [] };
@@ -2052,7 +2057,7 @@
                 let eligible = eligibleOf(side);
                 let got;
                 if (!edge) got = drawRandomN(eligible, d.drawCount);
-                else if (side === edge) got = pickWithEdge(eligible, d.drawCount, bySide[otherSide(side)]);
+                else if (side === edge) got = pickWithEdge(eligible, d.drawCount, bySide[otherSide(side)], drawnBefore(d, side));
                 else {
                     const rivals = eligibleOf(edge);
                     eligible = eligible.filter(id => !EDGE_ONE.has(id) || oneCoverable(id, rivals, [], d.drawCount));
@@ -2402,7 +2407,7 @@
         }
         const pickRandom = (list) => list[Math.floor(Math.random() * list.length)];
         // Pick 隨機：有權重的那一方偏抽底分高、克制對面已選的；另一方偏抽底分低、被對面已選克制的；其他情況（含 Ban）純隨機
-        const RANDOM_K = 1.5;
+        const RANDOM_K = 0.8;
         function randomPickFor(side, list, isPick) {
             const edge = edgeDrawSide();
             if (!edge || !isPick || list.length < 2) return pickRandom(list);

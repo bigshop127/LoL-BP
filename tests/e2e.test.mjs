@@ -731,7 +731,7 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
     const got = [];
     const saved = window.opgg.meta;
     window.opgg.meta = {};
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 80; i++) {
       const g = window.roomState.currentGame;
       window.roomState.fearlessMode = 'standard';
       window.roomState.manualDisabledChamps = [];
@@ -750,11 +750,13 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
   }, [blueRep, blueName]);
 
   const edge = await run(0, 'The shy');
-  // 加權隨機（不是永遠挑最高分）：魔鬥凱薩（表上蓋倫的第一剋星、底分最高）要明顯最常抽到，但偶爾也會是別隻
+  // 加權隨機（不是永遠挑最高分、會分散）：魔鬥凱薩（表上蓋倫的第一剋星、底分最高）要最常抽到，但別隻也常出現
   const mordShare = (l) => l.filter(id => id === 'Mordekaiser').length / l.length;
-  assert.ok(mordShare(edge) >= 0.6, `The shy 那方該最常抽到魔鬥凱薩（${(mordShare(edge) * 100).toFixed(0)}%）：${edge.join(',')}`);
+  const isTop = (l) => Object.entries(l.reduce((t, id) => ({ ...t, [id]: (t[id] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0][0] === 'Mordekaiser';
+  assert.ok(mordShare(edge) >= 0.35 && isTop(edge), `The shy 那方該最常抽到魔鬥凱薩（${(mordShare(edge) * 100).toFixed(0)}%）：${edge.join(',')}`);
+  assert.ok(new Set(edge).size >= 3, `也要分散到別隻：${edge.join(',')}`);
   const edge2 = await run(0, ' THE-SHY ');
-  assert.ok(mordShare(edge2) >= 0.6, `名字大小寫／空白／連字號不影響（${(mordShare(edge2) * 100).toFixed(0)}%）：${edge2.join(',')}`);
+  assert.ok(mordShare(edge2) >= 0.35 && isTop(edge2), `名字大小寫／空白／連字號不影響（${(mordShare(edge2) * 100).toFixed(0)}%）：${edge2.join(',')}`);
   const plain = await run(2, 'The shy'); // 藍方代表是小胖（reps[2]），The shy 沒人當 → 純隨機
   assert.ok(new Set(plain).size >= 2, `代表不是 The shy 時應該是隨機：${plain.join(',')}`);
 
@@ -771,16 +773,16 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
     const saved = window.opgg.meta;
     window.opgg.meta = {};
     const out = [];
-    for (let i = 0; i < 100; i++) out.push(pickWithEdge(['Sion', 'Shen', 'Cassiopeia', 'Ornn', 'Mordekaiser', 'Singed'], 2, ['Garen', 'Teemo']).sort().join('+'));
+    for (let i = 0; i < 300; i++) out.push(pickWithEdge(['Sion', 'Shen', 'Cassiopeia', 'Ornn', 'Mordekaiser', 'Singed'], 2, ['Garen', 'Teemo']).sort().join('+'));
     window.opgg.meta = saved;
     const t = {};
     out.forEach(k => { t[k] = (t[k] || 0) + 1; });
     return t;
   });
-  // 加權隨機：這組要是最常出現的，而且遠多於其他任何一組
+  // 加權隨機：這組要是最常出現的（但不會每次都是它）
   const coverTop = Object.entries(cover).sort((a, b) => b[1] - a[1]);
   assert.equal(coverTop[0][0], 'Cassiopeia+Mordekaiser', JSON.stringify(cover));
-  assert.ok(coverTop[0][1] >= 25 && (!coverTop[1] || coverTop[0][1] >= 2 * coverTop[1][1]), JSON.stringify(cover));
+  assert.ok(coverTop[0][1] >= 45 && coverTop[0][1] <= 240, JSON.stringify(cover));
   console.log(`       蓋住不同對手的組合出現次數：${JSON.stringify(cover)}`);
 
   // 恢復成原本的代表設定，後面的測試不受影響
@@ -804,10 +806,10 @@ await test('抽選權重（OP.GG 底分）：沒連 OP.GG 時用內建快照；�
       const snap = { at: OPGG_SNAPSHOT.at, champs: Object.keys(OPGG_SNAPSHOT.m).length, ahri: opggBase(champ('Ahri')), live: opggMetaNow() === SNAPSHOT_META };
       window.opgg.meta = meta;
       const base = (id) => opggBase(champ(id));
-      const tally = (ids, n, opp) => { const t = {}; for (let i = 0; i < 60; i++) { const k = pickWithEdge(ids, n, opp).join('+'); t[k] = (t[k] || 0) + 1; } return t; };
+      const tally = (ids, n, opp) => { const t = {}; for (let i = 0; i < 150; i++) { const k = pickWithEdge(ids, n, opp).join('+'); t[k] = (t[k] || 0) + 1; } return t; };
       return {
         snap, ahri: base('Ahri'), lux: base('Lux'), jinx: base('Jinx'), garen: base('Garen'),
-        // 表外三隻：每次都該挑 OP.GG 最高的阿璃
+        // 表外三隻：最常挑 OP.GG 最高的阿璃
         outside: tally(['Lux', 'Jinx', 'Ahri'], 1, []),
         // 表上被判劣勢的賽恩，勝率高到 60% 就會贏過沒資料的拉克絲
         tableToo: (() => { meta[num('Sion')] = { positions: { top: { wr: 0.60, rr: 0.9, play: 8000 } } }; return tally(['Sion', 'Lux'], 1, []); })(),
@@ -819,13 +821,13 @@ await test('抽選權重（OP.GG 底分）：沒連 OP.GG 時用內建快照；�
   assert.ok(r.snap.live && typeof r.snap.ahri === 'number', '沒即時資料時用快照算底分');
   assert.ok(r.ahri > 0 && r.jinx < 0 && Math.abs(r.lux) < 0.2, `標準分方向：阿璃 ${r.ahri}、燼 ${r.jinx}、拉克絲 ${r.lux}`);
   assert.ok(r.garen > r.ahri * 1.5, `走上路的不打折（蓋倫 ${r.garen} 該明顯大於同勝率打對折的阿璃 ${r.ahri}）`);
-  // 加權隨機：勝率最高的最常被挑（過半），另外兩隻合起來較少
-  assert.ok((r.outside.Ahri || 0) >= 30 && (r.outside.Ahri || 0) > (r.outside.Lux || 0) && (r.outside.Ahri || 0) > (r.outside.Jinx || 0), `表外該最常挑阿璃：${JSON.stringify(r.outside)}`);
+  // 加權隨機：勝率最高的最常被挑
+  assert.ok((r.outside.Ahri || 0) >= 55 && (r.outside.Ahri || 0) > (r.outside.Lux || 0) && (r.outside.Ahri || 0) > (r.outside.Jinx || 0), `表外該最常挑阿璃：${JSON.stringify(r.outside)}`);
   assert.ok((r.tableToo.Sion || 0) > (r.tableToo.Lux || 0), `表上英雄也看勝率：${JSON.stringify(r.tableToo)}`);
   assert.ok(Math.abs(r.avg.hi - 0.56) < 1e-9 && Math.abs(r.avg.lo - 0.475) < 1e-9 && r.avg.none === 0.5, `平均勝率：${JSON.stringify(r.avg)}`);
 });
 
-await test('抽選權重：保留英雄只會到 The shy 那方、共用抽選誰都不給；對面抽到他好打的先給；平均勝率比對面高；隨機也照這個規則', async () => {
+await test('抽選權重：保留英雄只會到 The shy 那方、共用抽選誰都不給；不固定先給、前幾局抽過的降權；平均勝率比對面高；隨機也照這個規則', async () => {
   const r = await A.evaluate(() => {
     const saved = window.opgg.meta;
     window.opgg.meta = null; // 用快照，跟朋友那台算的一樣
@@ -881,17 +883,22 @@ await test('抽選權重：保留英雄只會到 The shy 那方、共用抽選�
     rand.noShy = keepIn('blue', true) + keepIn('red', true);
     d.blueRep = 0;
     window.opgg.meta = saved;
-    return { res, target, bestKeep, firsts: [...firsts], rand };
+    const repeat = { A: 0, B: 0 };
+    for (let i = 0; i < 300; i++) repeat[pickWithEdge(['Garen', 'Malphite'], 1, [], new Set(['Garen']))[0] === 'Garen' ? 'A' : 'B']++;
+    return { res, target, bestKeep, firsts: [...firsts], rand, repeat };
   });
   assert.equal(r.res.redKeep, 0, '各自分配：朋友那方抽到保留英雄');
   assert.equal(r.res.sharedKeep, 0, '共用抽選：候選出現保留英雄');
-  assert.ok(r.res.blueKeep >= r.res.splitRuns * 0.5, `各自分配：保留英雄在池裡時 The shy 那方常拿到（${r.res.blueKeep}/${r.res.splitRuns}）`);
+  assert.ok(r.res.blueKeep >= 1, `各自分配：保留英雄在池裡時 The shy 那方拿得到（${r.res.blueKeep}/${r.res.splitRuns}）`);
   assert.ok(r.res.better >= r.res.splitRuns - 2, `各自分配：The shy 那方平均勝率較高 ${r.res.better}/${r.res.splitRuns}`);
-  assert.ok(r.res.blueFavor > 2 * r.res.redFavor, `各自分配：加分英雄多半到 The shy 那方（藍 ${r.res.blueFavor}／紅 ${r.res.redFavor}）`);
+  assert.ok(r.res.blueFavor > r.res.redFavor, `各自分配：加分英雄多半到 The shy 那方（藍 ${r.res.blueFavor}／紅 ${r.res.redFavor}）`);
   assert.ok((r.res.oneMax || 0) <= 1, `朋友那方一次抽到 ${r.res.oneMax} 隻 EDGE_ONE`);
   assert.equal(r.res.oneCovered || 0, r.res.oneCases || 0, `朋友抽到 EDGE_ONE 時 The shy 那方要有 2 隻剋牠（${r.res.oneCovered || 0}/${r.res.oneCases || 0}）`);
   assert.ok(r.target, '找得到保留英雄好打的對手');
-  assert.deepEqual(r.firsts, [r.bestKeep], `對面是 ${r.target} 時該先給 ${r.bestKeep}：${r.firsts.join(',')}`);
+  // 保留英雄不再固定先給（分散）：第一隻會有變化
+  assert.ok(r.firsts.length >= 2, `對面是 ${r.target} 時第一隻不該每次都一樣：${r.firsts.join(',')}`);
+  // 同一系列前幾局抽過的降權：A 抽過、B 沒抽過，B 要比較常出現
+  assert.ok(r.repeat.B > r.repeat.A * 1.8, `前幾局抽過的要降權：${JSON.stringify(r.repeat)}`);
   assert.deepEqual(r.rand, { redPick: 0, bluePick: 4, ban: 0, noShy: 0 }, `隨機候選：${JSON.stringify(r.rand)}`);
   // 朋友那方隨機補池也不會補到保留英雄
   const redPool = await B.evaluate(() => {
