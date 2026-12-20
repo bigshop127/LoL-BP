@@ -725,7 +725,7 @@ await test('英雄池抽選：重置所有局數清掉候選但池與代表保�
 });
 
 await test('抽選權重：代表是 The shy 的那一方抽到克制對面／對線強勢的英雄；換別人就是純隨機；名字大小寫空白不影響', async () => {
-  // 紅方池只有蓋倫（一定抽到他），藍方池 4 隻：魔鬥凱薩是表上蓋倫的第一剋星、單挑底分也最高，其餘 3 隻都是表上的劣勢英雄
+  // 紅方池只有蓋倫（一定抽到他），藍方池 4 隻：凱能是表上蓋倫的剋星（第一剋星凱能是專屬英雄，共用抽選誰都不給），其餘 3 隻都是表上的劣勢英雄
   // OP.GG 先換成空資料（只看對位表），結果才不會隨快照／即時勝率變動
   const run = (blueRep, blueName) => A.evaluate(([blueRep, blueName]) => {
     const got = [];
@@ -739,7 +739,7 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
       d.reps[0] = blueName; d.reps[1] = '阿蔡'; d.reps[2] = '小胖';
       d.blueRep = blueRep; d.redRep = 1;
       d.drawMode = 'shared'; d.drawCount = 1;
-      d.blueSize = 4; d.bluePool = ['Mordekaiser', 'Sion', 'Shen', 'Ornn'];
+      d.blueSize = 4; d.bluePool = ['Kennen', 'Sion', 'Shen', 'Ornn'];
       d.redSize = 1; d.redPool = ['Garen'];
       d.draws[g] = []; d.drawsBlue[g] = []; d.drawsRed[g] = [];
       drawCandidates();
@@ -750,10 +750,10 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
   }, [blueRep, blueName]);
 
   const edge = await run(0, 'The shy');
-  // 加權隨機（不是永遠挑最高分、會分散）：魔鬥凱薩（表上蓋倫的第一剋星、底分最高）要最常抽到，但別隻也常出現
-  const mordShare = (l) => l.filter(id => id === 'Mordekaiser').length / l.length;
-  const isTop = (l) => Object.entries(l.reduce((t, id) => ({ ...t, [id]: (t[id] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0][0] === 'Mordekaiser';
-  assert.ok(mordShare(edge) >= 0.35 && isTop(edge), `The shy 那方該最常抽到魔鬥凱薩（${(mordShare(edge) * 100).toFixed(0)}%）：${edge.join(',')}`);
+  // 加權隨機（不是永遠挑最高分、會分散）：凱能（表上蓋倫的剋星）要最常抽到，但別隻也常出現
+  const mordShare = (l) => l.filter(id => id === 'Kennen').length / l.length;
+  const isTop = (l) => Object.entries(l.reduce((t, id) => ({ ...t, [id]: (t[id] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1])[0][0] === 'Kennen';
+  assert.ok(mordShare(edge) >= 0.35 && isTop(edge), `The shy 那方該最常抽到凱能（${(mordShare(edge) * 100).toFixed(0)}%）：${edge.join(',')}`);
   assert.ok(new Set(edge).size >= 3, `也要分散到別隻：${edge.join(',')}`);
   const edge2 = await run(0, ' THE-SHY ');
   assert.ok(mordShare(edge2) >= 0.35 && isTop(edge2), `名字大小寫／空白／連字號不影響（${(mordShare(edge2) * 100).toFixed(0)}%）：${edge2.join(',')}`);
@@ -768,12 +768,12 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
   });
   assert.equal(both, null);
 
-  // 要蓋住不同對手：對面抽到蓋倫＋提莫，挑 2 隻就該是「克制蓋倫的魔鬥凱薩」＋「克制提莫的卡西奧佩婭」
+  // 要蓋住不同對手：對面抽到蓋倫＋提莫，挑 2 隻就該是「克制蓋倫的凱能」＋「克制提莫的卡西奧佩婭」
   const cover = await A.evaluate(() => {
     const saved = window.opgg.meta;
     window.opgg.meta = {};
     const out = [];
-    for (let i = 0; i < 300; i++) out.push(pickWithEdge(['Sion', 'Shen', 'Cassiopeia', 'Ornn', 'Mordekaiser', 'Singed'], 2, ['Garen', 'Teemo']).sort().join('+'));
+    for (let i = 0; i < 300; i++) out.push(pickWithEdge(['Sion', 'Shen', 'Cassiopeia', 'Ornn', 'Kennen', 'Singed'], 2, ['Garen', 'Teemo']).sort().join('+'));
     window.opgg.meta = saved;
     const t = {};
     out.forEach(k => { t[k] = (t[k] || 0) + 1; });
@@ -781,7 +781,7 @@ await test('抽選權重：代表是 The shy 的那一方抽到克制對面／�
   });
   // 加權隨機：這組要是最常出現的（但不會每次都是它）
   const coverTop = Object.entries(cover).sort((a, b) => b[1] - a[1]);
-  assert.equal(coverTop[0][0], 'Cassiopeia+Mordekaiser', JSON.stringify(cover));
+  assert.equal(coverTop[0][0], 'Cassiopeia+Kennen', JSON.stringify(cover));
   assert.ok(coverTop[0][1] >= 45 && coverTop[0][1] <= 240, JSON.stringify(cover));
   console.log(`       蓋住不同對手的組合出現次數：${JSON.stringify(cover)}`);
 
@@ -907,7 +907,7 @@ await test('抽選權重：保留英雄只會到 The shy 那方、共用抽選�
     return d.redPool.slice(); // 直接看朋友這台補到的池（同步回創造者會被房間快照蓋掉，跟規則無關）
   });
   assert.equal(redPool.length, 60, `紅方池補不滿：${redPool.length}`);
-  assert.ok(!redPool.some(id => ['Yasuo', 'Darius', 'Aatrox', 'KSante'].includes(id)), `紅方隨機補池補到保留英雄：${redPool.join(',')}`);
+  assert.ok(!redPool.some(id => ['Yasuo', 'Darius', 'Yone', 'Mordekaiser'].includes(id)), `紅方隨機補池補到保留英雄：${redPool.join(',')}`);
 });
 
 await test('抽選權重：隨機補滿本局時朋友那方 EDGE_ONE 最多一隻、對面有的話 The shy 那方先補 2 隻剋牠；1v1 朋友那方隨機不到', async () => {
@@ -979,7 +979,7 @@ await test('創造者抽選預覽：先看三組不同的、確定前朋友什�
     window.roomState.matchMode = '1v1'; window.roomState.fearlessMode = 'standard';
     window.roomState.manualDisabledChamps = [];
     const g = window.roomState.currentGame;
-    const ids = window.allChampions.map(c => c.id).filter(id => !['Yasuo', 'Darius', 'Aatrox', 'KSante'].includes(id));
+    const ids = window.allChampions.map(c => c.id).filter(id => !['Yasuo', 'Darius', 'Yone', 'Mordekaiser'].includes(id));
     const d = window.roomState.draft;
     d.reps = ['阿蔡', '小胖', '老蔡', '攻訐']; d.blueRep = 0; d.redRep = 1; // 沒人是 The shy → 純隨機
     d.blueSize = 10; d.redSize = 10; d.bluePool = ids.slice(0, 10); d.redPool = ids.slice(10, 20);
@@ -1048,40 +1048,73 @@ await test('創造者抽選預覽：先看三組不同的、確定前朋友什�
   await A.evaluate((g) => { window.roomState.currentGame = g; syncAndRender(); }, g);
   assert.deepEqual((await draftOf(A)).drawsRed[g], pick3.red, '換局後那次沒有寫進去');
 
-  // 第 4 組自選：對面先抽好、自己點 3 隻；沒選滿不能送出；重抽三組時自選保留；送出後朋友收到自選的
+  // 第 4 組自選：雙方都能自己點；開預覽時先幫一邊抽好；「幫這邊抽」照規則補滿；沒選滿不能送出；重抽三組時自選保留；送出後朋友收到自選的
   await A.click('#btnDrawCands');
   await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-draw-custom]');
   assert.equal(await A.locator('[data-draw-option]').count(), 3, '隨機的還是三組');
-  await A.click('[data-custom-side="red"]');
-  const opp = await A.evaluate(() => window.drawPreview.custom.opp.slice());
-  assert.equal(opp.length, 3, '對面（藍方）先抽好 3 隻');
-  const chips = await A.$$eval('[data-custom-pick]', els => els.map(e => e.dataset.customPick));
-  assert.ok(chips.length >= 4 && chips.every(id => !opp.includes(id)), '可選的不含對面抽到的');
-  await A.click(`[data-custom-pick="${chips[0]}"]`);
+  const pre = await A.evaluate(() => ({ blue: window.drawPreview.custom.blue.slice(), red: window.drawPreview.custom.red.slice() }));
+  assert.ok([pre.blue.length, pre.red.length].sort().join() === '0,3', `開預覽時先幫一邊抽好 3 隻：${JSON.stringify(pre)}`);
+  const preSide = pre.blue.length ? 'blue' : 'red';
+  await A.click(`#btnCustomClear-${preSide}`);
   await A.click('#btnDrawConfirm');
-  await waitText(A, '#toastMsg', '還要再選 2 隻');
+  await waitText(A, '#toastMsg', '還要再選 3 隻');
   assert.ok(await A.locator('#drawPreviewModal').evaluate(e => !e.classList.contains('hidden')), '沒選滿不關視窗');
-  await A.click(`[data-custom-pick="${chips[1]}"]`);
-  await A.click(`[data-custom-pick="${chips[2]}"]`);
-  await A.click(`[data-custom-pick="${chips[2]}"]`); // 再點一下取消
-  assert.equal(await A.evaluate(() => window.drawPreview.custom.mine.length), 2, '再點一下會取消');
-  await A.click(`[data-custom-pick="${chips[3]}"]`);
-  const mine = await A.evaluate(() => window.drawPreview.custom.mine.slice());
-  assert.deepEqual(mine, [chips[0], chips[1], chips[3]]);
+  const chipsOf = (side) => A.$$eval(`[data-custom-pick-side="${side}"]`, els => els.map(e => e.dataset.customPick));
+  const clickChip = (side, id) => A.click(`[data-custom-pick="${id}"][data-custom-pick-side="${side}"]`);
+  const blueChips = await chipsOf('blue');
+  assert.ok(blueChips.length >= 4, `藍方可選太少：${blueChips.length}`);
+  await clickChip('blue', blueChips[0]);
+  await clickChip('blue', blueChips[1]);
+  await clickChip('blue', blueChips[2]);
+  await clickChip('blue', blueChips[2]); // 再點一下取消
+  assert.equal(await A.evaluate(() => window.drawPreview.custom.blue.length), 2, '再點一下會取消');
+  await clickChip('blue', blueChips[3]);
+  const blue = await A.evaluate(() => window.drawPreview.custom.blue.slice());
+  assert.deepEqual(blue, [blueChips[0], blueChips[1], blueChips[3]]);
+  await A.click('#btnDrawConfirm');
+  await waitText(A, '#toastMsg', '紅方還要再選 3 隻');
+  const redChips = await chipsOf('red');
+  assert.ok(redChips.length >= 3 && redChips.every(id => !blue.includes(id)), '紅方可選的不含藍方已選的');
+  for (const id of redChips.slice(0, 3)) await clickChip('red', id);
+  assert.deepEqual(await A.evaluate(() => window.drawPreview.custom.red.slice()), redChips.slice(0, 3));
+  // 「幫這邊抽」：清空紅方再抽，補滿 3 隻、不跟藍方重複、藍方不動
+  await A.click('#btnCustomClear-red');
+  await A.click('#btnCustomFill-red');
+  const red = await A.evaluate(() => window.drawPreview.custom.red.slice());
+  assert.equal(red.length, 3, '幫紅方抽到 3 隻');
+  assert.ok(red.every(id => !blue.includes(id)), '抽的不跟藍方重複');
+  assert.deepEqual(await A.evaluate(() => window.drawPreview.custom.blue.slice()), blue, '幫紅方抽不動藍方');
   await A.click('#btnDrawReroll');
-  assert.deepEqual(await A.evaluate(() => window.drawPreview.custom.mine.slice()), mine, '重抽三組不動第 4 組');
+  assert.deepEqual(await A.evaluate(() => [window.drawPreview.custom.blue.slice(), window.drawPreview.custom.red.slice()]), [blue, red], '重抽三組不動第 4 組');
   assert.equal(await A.evaluate(() => window.drawPreview.picked), 3, '還是選第 4 組');
   assert.match(await A.locator('#btnDrawConfirm').innerText(), /確定送出第 4 組/);
   await A.screenshot({ path: path.join(ROOT, 'test-results', 'draw-preview-custom.png') });
   await A.click('#btnDrawConfirm');
-  await B.waitForFunction(([g, r]) => (window.roomState.draft.drawsRed[g] || []).join() === r, [g, mine.join()], { timeout: 10000 });
-  assert.deepEqual((await draftOf(B)).drawsBlue[g], opp, '朋友收到的對面就是預覽那 3 隻');
+  await B.waitForFunction(([g, r]) => (window.roomState.draft.drawsRed[g] || []).join() === r, [g, red.join()], { timeout: 10000 });
+  assert.deepEqual((await draftOf(B)).drawsBlue[g], blue, '朋友收到的藍方就是自選那 3 隻');
 
   // 朋友（非創造者）按抽選沒有預覽，直接抽
   assert.equal(await A.evaluate(() => window.isCreatorMode), true);
   assert.equal(await B.evaluate(() => window.isCreatorMode), false);
   await B.evaluate(() => requestDraw());
   assert.ok(await B.locator('#drawPreviewModal').evaluate(e => e.classList.contains('hidden')), '朋友不會出預覽');
+});
+
+await test('英雄池抽選：兩邊的池都清空時，本局抽到的候選一起清掉（只清一邊不動），朋友同步；已選的 Pick 不動', async () => {
+  const g = await A.evaluate(() => window.roomState.currentGame);
+  const before = await draftOf(A);
+  assert.ok((before.draws[g] || []).length > 0, '前一個測試送出的候選還在');
+  const picks = await A.evaluate(() => (window.roomState.games[window.roomState.currentGame]?.bluePicks || []).slice());
+  await A.evaluate(() => clearPool('blue'));
+  assert.ok(((await draftOf(A)).draws[g] || []).length > 0, '只清一邊時候選不動');
+  await A.evaluate(() => { const d = window.roomState.draft; removeFromPool('red', d.redPool[0]); });
+  assert.ok(((await draftOf(A)).draws[g] || []).length > 0, '另一邊還沒清空時候選不動');
+  await A.evaluate(() => clearPool('red'));
+  await waitText(A, '#toastMsg', '抽到的候選也一起清掉');
+  const after = await draftOf(A);
+  assert.deepEqual([after.draws[g], after.drawsBlue[g], after.drawsRed[g]], [[], [], []], '本局候選清空');
+  await B.waitForFunction((g) => !(window.roomState.draft.draws[g] || []).length && !(window.roomState.draft.drawsBlue[g] || []).length && !(window.roomState.draft.drawsRed[g] || []).length, g, { timeout: 10000 });
+  assert.deepEqual(await A.evaluate(() => (window.roomState.games[window.roomState.currentGame]?.bluePicks || []).slice()), picks, '已選的 Pick 不動');
 });
 
 await test('單機、什麼都還沒選：匯出會提示沒有紀錄', async () => {
