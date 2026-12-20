@@ -42,8 +42,9 @@ const URL_BASE = `http://localhost:${WEB_PORT}/?emu=${EMU_PORT}&opgg=http://loca
 const ROOM = `e2e-${Date.now()}`;
 
 const errors = [];
-async function openPage(label, viewport = { width: 1500, height: 1000 }) {
+async function openPage(label, viewport = { width: 1500, height: 1000 }, initScript) {
   const ctx = await browser.newContext({ viewport });
+  if (initScript) await ctx.addInitScript(initScript);
   const page = await ctx.newPage();
   page.on('pageerror', e => errors.push(`[${label}] ${e.message}`));
   page.on('console', m => {
@@ -1124,6 +1125,43 @@ await test('單機、什麼都還沒選：匯出會提示沒有紀錄', async ()
   await D.click('#btnDownloadAll');
   await waitText(D, '#toastMsg', '還沒有任何一局');
   await D.context().close();
+});
+
+await test('韓服資料：沒裝擴充功能 → 走 Worker 標「全球」；模擬擴充功能回應 → 標「韓服」，剋星用韓服對位', async () => {
+  // 沒裝：A 是創造者模式，一直都走 Worker
+  assert.match(await A.locator('#opggStatusText').innerText(), /全球/);
+  assert.equal(await A.evaluate(() => window.opgg.source), 'global');
+
+  // 模擬擴充功能：收到 req 就用頁面上的英雄表做假資料回 res
+  const fake = () => {
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window || !ev.data || ev.data.lbp !== 'req') return;
+      const { id, op, args } = ev.data;
+      const cs = Object.values(window.championsMap || {});
+      let data;
+      if (op === 'ping') data = { version: 'test' };
+      else if (op === 'meta') {
+        data = { fetchedAt: new Date().toISOString(), champs: Object.fromEntries(cs.map(c => [c.id.toLowerCase(), { top: { wr: 0.5, pr: 0.03, br: 0.01, rr: 1 } }])) };
+      } else if (op === 'counters') {
+        data = { fetchedAt: new Date().toISOString(), rows: cs.filter(c => c.id.toLowerCase() !== args.slug).slice(0, 12).map((c, i) => ({ slug: c.id.toLowerCase(), wr: 0.4 + i * 0.01, play: 500 })) };
+      }
+      setTimeout(() => window.postMessage({ lbp: 'res', id, ok: true, data }, location.origin), 20);
+    });
+  };
+  const K = await openPage('韓服模擬', { width: 1500, height: 1000 }, fake);
+  await join(K, `${ROOM}-kr`, '**x');
+  await waitText(K, '#opggStatusText', '韓服', 60000);
+  assert.equal(await K.evaluate(() => window.opgg.source), 'kr');
+  assert.ok(await K.evaluate(() => Object.keys(window.opgg.meta).length >= 100));
+  const d = await K.evaluate(async () => {
+    const c = window.championsMap.Darius;
+    getOpggCounterData('counters', c, 'top');
+    await new Promise(r => setTimeout(r, 400));
+    const o = getOpggCounterData('counters', c, 'top');
+    return { status: o.status, source: o.data && o.data.source, n: o.data && o.data.counters.length };
+  });
+  assert.deepEqual(d, { status: 'ready', source: 'kr', n: 12 });
+  await K.context().close();
 });
 
 await test('手機寬度（390px）沒有橫向捲動', async () => {

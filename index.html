@@ -995,7 +995,7 @@
         const OPGG_PROXY = 'https://lol-bp-opgg.bigshop127.workers.dev';
         const OPGG_POS = { TOP: 'top', JUG: 'jungle', MID: 'mid', ADC: 'adc', SUP: 'support' };
         const OPGG_POS_LABEL = { top: '上路', jungle: '打野', mid: '中路', adc: '下路', support: '輔助' };
-        window.opgg = { status: 'idle', meta: null, error: '', fetchedAt: null, matchups: {}, counters: {}, tiers: {} };
+        window.opgg = { status: 'idle', source: null, meta: null, error: '', fetchedAt: null, matchups: {}, counters: {}, tiers: {} };
 
         function opggProxyBase() {
             // 本機測試可用 ?opgg=http://localhost:8787 指到本機的 Worker
@@ -1006,6 +1006,46 @@
 
         const pct = (x) => (typeof x === 'number' && isFinite(x) ? (x * 100).toFixed(1) : '—');
 
+        // 瀏覽器端資料橋接（有裝才會回應；沒裝或失敗就走上面的 Worker）
+        const lbpPending = new Map();
+        window.addEventListener('message', (ev) => {
+            if (ev.source !== window || !ev.data || ev.data.lbp !== 'res') return;
+            const p = lbpPending.get(ev.data.id);
+            if (p) { lbpPending.delete(ev.data.id); clearTimeout(p.t); ev.data.ok ? p.ok(ev.data.data) : p.no(new Error(ev.data.error || '橋接失敗')); }
+        });
+        let lbpSeq = 0;
+        function lbpCall(op, args, timeoutMs) {
+            return new Promise((ok, no) => {
+                const id = ++lbpSeq;
+                const t = setTimeout(() => { lbpPending.delete(id); no(new Error('逾時')); }, timeoutMs);
+                lbpPending.set(id, { ok, no, t });
+                window.postMessage({ lbp: 'req', id, op, args }, location.origin);
+            });
+        }
+        // 讀到的英雄用英文代號（小寫），對回 Data Dragon 的英雄
+        const champBySlug = (slug) => Object.values(window.championsMap).find(c => c.id.toLowerCase() === slug);
+        const LANE_GAMES = 1e6; // 排行表沒有場數，用選擇率粗估（只拿來排序、過濾樣本太少的）
+        function metaFromBridge(d) {
+            const champions = {};
+            for (const [slug, poss] of Object.entries(d.champs || {})) {
+                const c = champBySlug(slug);
+                if (!c) continue;
+                champions[c.numId] = { key: c.id, positions: Object.fromEntries(Object.entries(poss).map(([pos, v]) => [pos, {
+                    wr: v.wr, pr: v.pr, br: v.br, rr: v.rr, play: Math.round(v.pr * LANE_GAMES), est: true,
+                }])) };
+            }
+            return champions;
+        }
+        function countersFromBridge(d) {
+            const counters = [];
+            for (const r of d.rows || []) {
+                const c = champBySlug(r.slug);
+                if (c) counters.push({ id: Number(c.numId), play: r.play, win: Math.round(r.wr * r.play) });
+            }
+            return { source: 'kr', fetchedAt: d.fetchedAt, counters };
+        }
+        const opggSourceLabel = () => (window.opgg.source === 'kr' ? '韓服' : '全球');
+
         async function loadOpggMeta(force) {
             if (!window.isCreatorMode) return;
             if (!force && (window.opgg.status === 'loading' || window.opgg.status === 'ready')) return;
@@ -1013,11 +1053,23 @@
             window.opgg.status = 'loading';
             renderCreatorUI();
             try {
-                const res = await fetch(`${opggProxyBase()}/meta`);
-                const j = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
-                window.opgg.meta = j.champions || {};
-                window.opgg.fetchedAt = j.fetchedAt || null;
+                let kr = null;
+                try {
+                    await lbpCall('ping', {}, 1500);
+                    const d = await lbpCall('meta', {}, 90000);
+                    const champions = metaFromBridge(d);
+                    if (Object.keys(champions).length >= 50) kr = { champions, fetchedAt: d.fetchedAt };
+                } catch (e) { console.warn('韓服資料讀不到，改用 Worker：', e); }
+                if (kr) {
+                    window.opgg.meta = kr.champions; window.opgg.fetchedAt = kr.fetchedAt; window.opgg.source = 'kr';
+                } else {
+                    const res = await fetch(`${opggProxyBase()}/meta`);
+                    const j = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+                    window.opgg.meta = j.champions || {};
+                    window.opgg.fetchedAt = j.fetchedAt || null;
+                    window.opgg.source = 'global';
+                }
                 window.opgg.status = 'ready';
             } catch (e) {
                 console.error('OP.GG 連線失敗：', e);
@@ -1181,9 +1233,17 @@
             const store = window.opgg[kind];
             store[key] = { status: 'loading' };
             try {
-                const res = await fetch(`${opggProxyBase()}/${kind}?champ=${encodeURIComponent(champ.numId)}&pos=${pos}`);
-                const j = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+                let j = null;
+                if (kind === 'counters' && window.opgg.source === 'kr') {
+                    try { j = countersFromBridge(await lbpCall('counters', { slug: champ.id.toLowerCase(), pos }, 60000)); }
+                    catch (e) { console.warn('韓服對位讀不到，改用 Worker：', e); }
+                }
+                if (!j) {
+                    const res = await fetch(`${opggProxyBase()}/${kind}?champ=${encodeURIComponent(champ.numId)}&pos=${pos}`);
+                    j = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+                    j.source = 'global';
+                }
                 store[key] = { status: 'ready', data: j };
             } catch (e) {
                 console.error(`OP.GG 剋星資料（${kind}）讀取失敗：`, e);
@@ -1211,7 +1271,7 @@
             const icons = items.map(x => {
                 const c = x.champ;
                 const why = blockedWhy(c);
-                const from = x.source === 'table' ? '上路劣勢對位表' : 'OP.GG 補上';
+                const from = x.source === 'table' ? '上路劣勢對位表' : `OP.GG（${opggSourceLabel()}）補上`;
                 const stat = x.play ? `對 ${champ.name} 勝率 ${counterWrText(x)}（${x.play} 場）` : '沒有對位數據';
                 const title = `${c.name}｜${from}｜${stat}${why ? `｜不能選：${why}` : ''}`;
                 return `<img src="${c.iconUrl}" data-counter="${c.id}" data-source="${x.source}"${why ? ' data-blocked="1"' : ''} title="${escapeHtml(title)}" alt="${escapeHtml(c.name)}" class="w-6 h-6 rounded border ${counterBorder(x.source)} ${why ? 'grayscale opacity-40' : ''}">`;
@@ -1233,7 +1293,7 @@
                 if (o.status === 'loading') return { wr: null, loading: true };
                 if (o.status === 'ready') {
                     const r = (o.data.counters || []).find(x => String(x.id) === String(b.numId));
-                    if (r && r.play > 0) return { wr: r.win / r.play, play: r.play, from: 'OP.GG' };
+                    if (r && r.play > 0) return { wr: r.win / r.play, play: r.play, from: o.data.source === 'kr' ? '韓服' : 'OP.GG 全球' };
                 }
             }
             const snap = laneVsWr(a.id, b.id);
@@ -1334,7 +1394,7 @@
             }
 
             const time = o.fetchedAt ? new Date(o.fetchedAt).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }) : '';
-            statusEl.textContent = `OP.GG 數據已連線${time ? `（${time} 更新）` : ''}：`;
+            statusEl.textContent = `OP.GG（${opggSourceLabel()}）數據已連線${time ? `（${time} 更新）` : ''}：`;
 
             // Update matchup summary text
             const currData = window.roomState.games[window.roomState.currentGame] || {};
