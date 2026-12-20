@@ -1164,6 +1164,93 @@ await test('韓服資料：沒裝擴充功能 → 走 Worker 標「全球」；�
   await K.context().close();
 });
 
+await test('創造者：候選對位小表＋選池推薦（用假的韓服資料手算比對；朋友畫面沒有）', async () => {
+  const fake = () => {
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window || !ev.data || ev.data.lbp !== 'req') return;
+      const { id, op, args } = ev.data;
+      const cs = Object.values(window.championsMap || {});
+      let data;
+      if (op === 'ping') data = { version: 'test' };
+      else if (op === 'meta') {
+        data = { fetchedAt: new Date().toISOString(), champs: Object.fromEntries(cs.map(c => [c.id.toLowerCase(), { top: { wr: 0.5, pr: 0.03, br: 0.01, rr: 1 } }])) };
+      } else if (op === 'counters') {
+        const me = cs.find(c => c.id.toLowerCase() === args.slug);
+        data = { fetchedAt: new Date().toISOString(), rows: cs.filter(c => c !== me).map(c => ({ slug: c.id.toLowerCase(), wr: 0.4 + 0.01 * ((Number(c.numId) * 7 + Number(me.numId) * 3) % 15), play: Number(c.numId) % 2 === 0 ? 20 : 500 })) };
+      }
+      setTimeout(() => window.postMessage({ lbp: 'res', id, ok: true, data }, location.origin), 10);
+    });
+  };
+  const R = await openPage('選池推薦', { width: 1500, height: 1000 }, fake);
+  await join(R, `${ROOM}-rec`, '**x');
+  await waitText(R, '#opggStatusText', '韓服', 60000);
+  const setup = await R.evaluate(() => {
+    const ids = window.allChampions.map(c => c.id).filter(id => !EDGE_KEEP.has(id));
+    const d = window.roomState.draft, g = window.roomState.currentGame;
+    d.redPool = ids.slice(0, 10); d.redSize = 10; d.bluePool = []; d.blueSize = 10;
+    d.drawMode = 'split';
+    d.drawsBlue[g] = ids.slice(20, 23); d.drawsRed[g] = ids.slice(30, 33); d.draws[g] = [...d.drawsBlue[g], ...d.drawsRed[g]];
+    draftPanelOpen = true;
+    renderAll();
+    return { blue: d.drawsBlue[g], red: d.drawsRed[g] };
+  });
+  // 候選小表：每張卡 3 列，勝率＝該英雄自己那頁剋制頁裡對那隻的勝率
+  await R.waitForFunction(() => document.querySelectorAll('[data-cand-matchups]').length === 6 && !document.querySelector('[data-cand-matchups] .animate-pulse'), null, { timeout: 30000 });
+  const cards = await R.evaluate(() => [...document.querySelectorAll('[data-cand-matchups]')].map(el => ({ id: el.dataset.candMatchups, rows: [...el.querySelectorAll('[data-cand-vs]')].map(r => ({ vs: r.dataset.candVs, wr: Number(r.dataset.wr), play: Number(r.dataset.play), cls: r.querySelector('span').className })) })));
+  assert.equal(cards.length, 6);
+  for (const c of cards) {
+    assert.equal(c.rows.length, 3, `${c.id} 要列 3 隻`);
+    for (const r of c.rows) {
+      const exp = await R.evaluate(([a, b]) => { const A = window.championsMap[a]; const row = window.opgg.counters[`${A.numId}:top`].data.counters.find(x => String(x.id) === String(window.championsMap[b].numId)); return { wr: row.win / row.play, play: row.play }; }, [c.id, r.vs]);
+      assert.ok(Math.abs(exp.wr - r.wr) < 1e-9 && exp.play === r.play, `${c.id} vs ${r.vs}`);
+      assert.match(r.cls, r.wr >= 0.52 ? /emerald/ : r.wr <= 0.48 ? /rose/ : /slate-200/);
+    }
+  }
+  assert.ok(await R.evaluate(() => [...document.querySelectorAll('[data-cand-vs]')].some(r => Number(r.dataset.play) < 50 && /少/.test(r.textContent))), '場數少的標「少」：' + JSON.stringify(cards.map(c => c.rows.map(r => r.play))));
+
+  // 選池推薦：對面池（紅）滿了、正在幫藍方選池
+  assert.equal(await R.locator('#poolRecPanel').count(), 0, '沒進選池模式不出現');
+  await R.evaluate(() => { togglePoolEdit('blue'); });
+  await R.waitForSelector('#poolRecPanel [data-rec-pool-avg]', { timeout: 30000 });
+  await R.waitForSelector('[data-rec-rank="10"]');
+  const exp = await R.evaluate(() => {
+    const d = window.roomState.draft;
+    const opps = d.redPool.map(id => window.championsMap[id]);
+    const res = [];
+    window.allChampions.forEach(c => {
+      if (d.redPool.includes(c.id) || EDGE_KEEP.has(c.id)) return;
+      let sum = 0, n = 0;
+      opps.forEach(b => {
+        const row = window.opgg.counters[`${b.numId}:top`].data.counters.find(x => String(x.id) === String(c.numId));
+        if (row) { sum += (row.play - row.win + 15) / (row.play + 30); n++; } else sum += 0.5;
+      });
+      if (n * 2 >= opps.length) res.push({ id: c.id, avg: sum / opps.length, score: 0.7 * sum / opps.length + 0.15 });
+    });
+    return res.sort((a, b) => b.score - a.score).slice(0, 10).map(x => x.id);
+  });
+  const shown = await R.evaluate(() => [...document.querySelectorAll('[data-rec-rank]')].sort((a, b) => a.dataset.recRank - b.dataset.recRank).map(el => el.closest('.champ-card').getAttribute('onclick').match(/'(\w+)'/)[1]));
+  assert.deepEqual(shown, exp, '推薦前 10 名跟手算一致');
+  await R.screenshot({ path: path.join(ROOT, 'test-results', 'rec.png'), fullPage: true });
+  // 依推薦排序：第一張就是推薦 1
+  await R.click('#btnRecSort');
+  assert.equal(await R.evaluate(() => document.querySelector('#championGrid .champ-card [data-rec-rank]').dataset.recRank), '1');
+  // 我方池預估平均：加一隻進池，數字就是那隻的對位平均
+  await R.evaluate((id) => togglePoolChamp(id), exp[0]);
+  await R.waitForFunction(() => document.querySelector('[data-rec-pool-avg]').dataset.recPoolAvg !== '');
+  const pa = Number(await R.getAttribute('[data-rec-pool-avg]', 'data-rec-pool-avg'));
+  const one = await R.evaluate((id) => { const d = window.roomState.draft; const c = window.championsMap[id]; let sum = 0; d.redPool.forEach(b => { const B = window.championsMap[b]; const row = window.opgg.counters[`${B.numId}:top`].data.counters.find(x => String(x.id) === String(c.numId)); sum += row ? (row.play - row.win + 15) / (row.play + 30) : 0.5; }); return sum / d.redPool.length; }, exp[0]);
+  assert.ok(Math.abs(pa - one) < 1e-9, `池平均 ${pa} vs ${one}`);
+  // 我方池滿了：不再出現推薦標記；對面池沒滿：整個面板不出現
+  await R.evaluate(() => { const d = window.roomState.draft; d.blueSize = d.bluePool.length; renderAll(); });
+  assert.equal(await R.locator('[data-rec-rank]').count(), 0);
+  await R.evaluate(() => { window.roomState.draft.redPool.pop(); renderAll(); });
+  assert.equal(await R.locator('#poolRecPanel').count(), 0);
+  // 朋友（非創造者）畫面：什麼都沒有
+  await R.evaluate(() => { window.isCreatorMode = false; window.roomState.draft.redPool = window.allChampions.map(c => c.id).slice(0, 10); window.roomState.draft.blueSize = 10; renderAll(); });
+  assert.equal(await R.locator('#poolRecPanel, [data-rec-rank], [data-cand-matchups]').count(), 0);
+  await R.context().close();
+});
+
 await test('手機寬度（390px）沒有橫向捲動', async () => {
   const M = await openPage('手機', { width: 390, height: 844 });
   const overflow = await M.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

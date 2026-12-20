@@ -1229,13 +1229,29 @@
             return window.opgg[kind][key];
         }
 
+        // 擴充功能同時只開 2 頁：排隊送，免得一次丟 10 頁、後面的逾時
+        const krQueue = { active: 0, wait: [] };
+        function lbpQueued(op, args, timeoutMs) {
+            return new Promise((ok, no) => {
+                const run = () => {
+                    krQueue.active++;
+                    lbpCall(op, args, timeoutMs).then(ok, no).finally(() => { krQueue.active--; const n = krQueue.wait.shift(); if (n) n(); });
+                };
+                krQueue.active < 2 ? run() : krQueue.wait.push(run);
+            });
+        }
+        let creatorRefreshT = 0;
+        function scheduleCreatorRefresh() {
+            clearTimeout(creatorRefreshT);
+            creatorRefreshT = setTimeout(() => { if (window.isCreatorMode) { renderChampionGrid(); renderDraftPanel(); } }, 150);
+        }
         async function fetchOpggCounterData(kind, key, champ, pos) {
             const store = window.opgg[kind];
             store[key] = { status: 'loading' };
             try {
                 let j = null;
                 if (kind === 'counters' && window.opgg.source === 'kr') {
-                    try { j = countersFromBridge(await lbpCall('counters', { slug: champ.id.toLowerCase(), pos }, 60000)); }
+                    try { j = countersFromBridge(await lbpQueued('counters', { slug: champ.id.toLowerCase(), pos }, 60000)); }
                     catch (e) { console.warn('韓服對位讀不到，改用 Worker：', e); }
                 }
                 if (!j) {
@@ -1249,7 +1265,7 @@
                 console.error(`OP.GG 剋星資料（${kind}）讀取失敗：`, e);
                 store[key] = { status: 'error', error: String((e && e.message) || e) };
             }
-            if (window.isCreatorMode) renderPickSlots();
+            if (window.isCreatorMode) { renderPickSlots(); scheduleCreatorRefresh(); }
         }
 
         // 對面（要拿剋星的那一方）還能不能選某隻英雄；不能選回傳原因
@@ -1300,6 +1316,109 @@
             return snap === null ? { wr: null } : { wr: snap, play: null, from: '快照' };
         }
         const vsWrClass = (wr) => (wr == null ? 'text-slate-500' : wr >= 0.52 ? 'text-emerald-300' : wr <= 0.48 ? 'text-rose-300' : 'text-slate-200');
+
+        // ===== 每隻候選對上對面候選的勝率（創造者限定）=====
+        const isSplitNow = () => { const d = D(), g = window.roomState.currentGame; return !!((d.drawsBlue[g] || []).length || (d.drawsRed[g] || []).length); };
+        const candSide = (id) => (D().bluePool.includes(id) ? 'blue' : D().redPool.includes(id) ? 'red' : null);
+        // 各自分配＝對面那方自己的候選；共用＝本局候選裡來自對面池的
+        function candOpps(id, side) {
+            const d = D(), g = window.roomState.currentGame, o = otherSide(side);
+            const list = isSplitNow() ? (d[o === 'blue' ? 'drawsBlue' : 'drawsRed'][g] || []) : (d.draws[g] || []).filter(x => d[o + 'Pool'].includes(x));
+            return list.filter(x => x !== id).map(x => window.championsMap[x]).filter(Boolean);
+        }
+        function candMatchupRows(id, side) {
+            const a = window.championsMap[id];
+            return a ? candOpps(id, side).map(opp => ({ opp, m: matchupWinRate(a, opp) })) : [];
+        }
+        const vsPlayText = (m) => (m.loading ? '…' : m.wr == null ? '' : m.play ? `${m.play.toLocaleString()}${m.play < 50 ? ' 少' : ''}` : '估');
+        function renderCandMatchups(id, side) {
+            if (!window.isCreatorMode) return '';
+            const rows = candMatchupRows(id, side);
+            if (!rows.length) return '';
+            const srcs = [...new Set(rows.map(r => r.m.from).filter(Boolean))].join('／') || '無數據';
+            return `<div data-cand-matchups="${id}" title="${escapeHtml(`${champName(id)} 對上對面候選（來源：${srcs}）`)}" class="w-full mt-1 space-y-0.5">${rows.map(({ opp, m }) => `<div data-cand-vs="${opp.id}" data-wr="${m.wr ?? ''}" data-play="${m.play || 0}" title="${escapeHtml(`對 ${opp.name}${m.from ? `｜${m.from}` : ''}`)}" class="flex items-center gap-1 text-[10px] leading-4"><img src="${opp.iconUrl}" alt="" class="w-4 h-4 rounded shrink-0"><span class="font-bold ${m.loading ? 'text-slate-500 animate-pulse' : vsWrClass(m.wr)}">${m.wr == null ? '—' : `${pct(m.wr)}%`}</span><span class="ml-auto text-slate-500 truncate">${vsPlayText(m)}</span></div>`).join('')}</div>`;
+        }
+        // 共用候選：沒有卡片，改放在標籤／英雄格的提示文字
+        function candMatchupTip(id) {
+            if (!window.isCreatorMode || isSplitNow()) return '';
+            const side = candSide(id);
+            const rows = side ? candMatchupRows(id, side) : [];
+            return rows.map(({ opp, m }) => `對 ${opp.name} ${m.loading ? '讀取中…' : m.wr == null ? '沒有數據' : `${pct(m.wr)}%（${m.from}${m.play ? `・${m.play} 場${m.play < 50 ? '・樣本少' : ''}` : ''}）`}`).join('\n');
+        }
+
+        // ===== 對面池選滿後推薦我方選池（創造者限定）=====
+        const REC_TOP = 10, REC_W_MATCH = 0.7, REC_W_OWN = 0.3, REC_SHRINK = 30;
+        window.recSort = false;
+        function recActive() {
+            if (!window.isCreatorMode || !window.poolEditSide) return null;
+            const d = D(), side = window.poolEditSide, other = otherSide(side);
+            if (!d[other + 'Pool'].length || d[other + 'Pool'].length < d[other + 'Size']) return null;
+            return { side, other, open: d[side + 'Pool'].length < d[side + 'Size'] };
+        }
+        // 對面池每隻的剋制頁（共 N 頁）反推「任何英雄打牠」的勝率；場數少的往 50% 縮；至少對一半對面有數據才列入排名
+        function recCompute(act) {
+            const d = D();
+            const opps = d[act.other + 'Pool'].map(id => window.championsMap[id]).filter(Boolean);
+            let loading = 0;
+            const pages = opps.map(b => {
+                const pos = counterPos(b);
+                if (!pos) { if (window.opgg.status === 'idle' || window.opgg.status === 'loading') loading++; return { b, st: 'none' }; }
+                const o = getOpggCounterData('counters', b, pos);
+                if (o.status === 'loading') { loading++; return { b, st: 'loading' }; }
+                if (o.status !== 'ready') return { b, st: 'none' };
+                const m = new Map();
+                (o.data.counters || []).forEach(r => { if (r.play > 0) m.set(String(r.id), r); });
+                return { b, st: 'ready', m };
+            });
+            const out = { total: opps.length, loading, opps, scores: new Map(), ranks: new Map(), eligible: new Set() };
+            if (loading) return out;
+            const pair = (a, pg) => {
+                if (pg.st === 'ready') {
+                    const r = pg.m.get(String(a.numId));
+                    if (!r) return null;
+                    return { wr: (r.play - r.win + REC_SHRINK / 2) / (r.play + REC_SHRINK), play: r.play };
+                }
+                const s = laneVsWr(a.id, pg.b.id);
+                return s === null ? null : { wr: s, play: 0 };
+            };
+            const blocked = getFearlessDisabledChampsForCurrentTeam(act.side, false);
+            const manual = new Set(window.roomState.manualDisabledChamps || []);
+            window.allChampions.forEach(c => {
+                let sum = 0, n = 0;
+                pages.forEach(pg => {
+                    if (pg.b.id === c.id) return;
+                    const p = pair(c, pg);
+                    if (p) { sum += p.wr; n++; } else sum += 0.5;
+                });
+                const avg = sum / (opps.length || 1), own = avgWinRate([c.id]);
+                out.scores.set(c.id, { avg, own, n, score: REC_W_MATCH * avg + REC_W_OWN * own });
+                if (n * 2 >= opps.length && !d[act.other + 'Pool'].includes(c.id) && !d[act.side + 'Pool'].includes(c.id)
+                    && !blocked.has(c.id) && !manual.has(c.id) && keepOk(c.id, act.side, true)) out.eligible.add(c.id);
+            });
+            [...out.eligible].sort((a, b) => out.scores.get(b).score - out.scores.get(a).score).slice(0, REC_TOP)
+                .forEach((id, i) => out.ranks.set(id, i + 1));
+            return out;
+        }
+        function toggleRecSort() { window.recSort = !window.recSort; renderChampionGrid(); renderDraftPanel(); }
+        function renderRecPanel() {
+            const act = recActive();
+            if (!act) return '';
+            const r = recCompute(act), d = D();
+            const color = act.side === 'blue' ? 'cyan' : 'rose';
+            let body;
+            if (r.loading) body = `<span class="text-slate-400 animate-pulse" data-rec-loading="${r.total - r.loading}/${r.total}">讀取對位 ${r.total - r.loading} / ${r.total}（第一次要等一下，存 3 小時）</span>`;
+            else {
+                const mine = d[act.side + 'Pool'].filter(id => r.scores.has(id));
+                const avg = (list, k) => list.reduce((a, id) => a + r.scores.get(id)[k], 0) / list.length;
+                const mineAvg = mine.length ? avg(mine, 'avg') : null;
+                const own = d[act.side + 'Pool'].length ? avgWinRate(d[act.side + 'Pool']) : null, oppOwn = avgWinRate(d[act.other + 'Pool']);
+                body = `<span>${SIDE_LABEL[act.side]}池 vs ${SIDE_LABEL[act.other]}池：對位平均 <b data-rec-pool-avg="${mineAvg ?? ''}" class="${vsWrClass(mineAvg)} text-sm">${mineAvg === null ? '—（池還是空的）' : `${pct(mineAvg)}%`}</b>　本身勝率 ${own === null ? '—' : pct(own)}% vs ${pct(oppOwn)}%</span>`
+                    + (act.open ? `<button id="btnRecSort" onclick="toggleRecSort()" class="px-2 py-0.5 rounded-lg text-xs font-bold border ${window.recSort ? 'bg-purple-600 text-white border-purple-400' : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'}">依推薦排序</button>` : '');
+            }
+            return `<div id="poolRecPanel" class="rounded-xl border border-purple-500/30 bg-slate-950/60 p-3 mb-3 text-xs text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <span class="font-black text-${color}-300"><i class="fa-solid fa-wand-magic-sparkles text-purple-400"></i> 選池推薦（${opggSourceLabel()}）</span>${body}
+                <span class="text-[10px] text-slate-500 basis-full">對位平均＝對面池 ${r.total} 隻；分數＝對位平均×0.7＋本身上路勝率×0.3，場數少於 30 場往 50% 縮</span></div>`;
+        }
 
         // Pick 格下方的分析：這隻英雄對上「對面本局抽到的候選」各自的勝率（沒有抽選候選就看對面已經選的）
         function renderCounterPanel(champ, side, index) {
@@ -1561,7 +1680,7 @@
                         const c = window.championsMap[id];
                         if (!c) return '';
                         const hit = onesCounteredBy(id, ones);
-                        return `<div onclick="pickFromCand('${side}', '${id}')" class="champ-card relative rounded-xl bg-slate-950 border ${edgeCounterBorder(hit, 'border-slate-800/80')} p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${used.has(id) ? 'disabled-champ' : ''}">${edgeCounterBadge(hit)}<img src="${c.iconUrl}" class="w-full max-w-[88px] aspect-square rounded-lg object-cover mb-1"><span class="text-[11px] font-bold text-slate-300 truncate w-full text-center">${c.name}</span></div>`;
+                        return `<div onclick="pickFromCand('${side}', '${id}')" class="champ-card relative rounded-xl bg-slate-950 border ${edgeCounterBorder(hit, 'border-slate-800/80')} p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${used.has(id) ? 'disabled-champ' : ''}">${edgeCounterBadge(hit)}<img src="${c.iconUrl}" class="w-full max-w-[88px] aspect-square rounded-lg object-cover mb-1"><span class="text-[11px] font-bold text-slate-300 truncate w-full text-center">${c.name}</span>${renderCandMatchups(id, side)}</div>`;
                     }).join('')}</div></div>`;
                 }
                 container.innerHTML = html;
@@ -1646,7 +1765,14 @@
             const edgeSide = edgeDrawSide();
             const ones = !poolSide && (!window.activeSlot || window.activeSlot.side === edgeSide) ? rivalOnes() : [];
             const rivalOwn = new Set(edgeSide ? (D()[otherSide(edgeSide) === 'blue' ? 'drawsBlue' : 'drawsRed'][window.roomState.currentGame] || []) : []);
-            getFilteredChampions().forEach(c => {
+            const recAct = recActive();
+            const rec = recAct && recAct.open ? recCompute(recAct) : null;
+            let list = getFilteredChampions();
+            if (rec && !rec.loading && window.recSort) {
+                const key = (c) => (rec.eligible.has(c.id) ? rec.scores.get(c.id).score : -1);
+                list = list.slice().sort((a, b) => key(b) - key(a));
+            }
+            list.forEach(c => {
                 if (restrict && !restrict.has(c.id)) return; // 抽選後 Pick 只能從候選選，其他英雄不顯示
                 const isFearlessBanned = fearlessDisabledSet.has(c.id);
                 const isManualDisabled = manualDisabledSet.has(c.id);
@@ -1692,12 +1818,21 @@
                 }
 
                 const hit = ones.length && !rivalOwn.has(c.id) ? onesCounteredBy(c.id, ones) : [];
+                let recBadge = '', recDim = false;
+                if (rec) {
+                    const sc = !rec.loading && rec.scores.get(c.id);
+                    const rank = sc && rec.ranks.get(c.id);
+                    recDim = !!sc && !rec.eligible.has(c.id) && !D()[recAct.side + 'Pool'].includes(c.id) && !D()[recAct.other + 'Pool'].includes(c.id);
+                    opggBadge = `<div data-rec-avg="${sc ? sc.avg : ''}" title="${sc ? `對對面 ${rec.total} 隻平均 ${pct(sc.avg)}%（有數據 ${sc.n} 隻）｜本身勝率 ${pct(sc.own)}%｜分數 ${pct(sc.score)}` : '讀取對位中'}" class="w-full bg-purple-950/90 text-[9px] font-bold py-0.5 text-center border-t border-purple-500/40 rounded-b-lg ${sc ? vsWrClass(sc.avg) : 'text-slate-500 animate-pulse'}">${sc ? `對面均 ${pct(sc.avg)}%` : '…'}</div>`;
+                    if (rank) recBadge = `<span data-rec-rank="${rank}" class="absolute bottom-1 left-1 bg-purple-500 text-white text-[10px] leading-4 px-1 rounded font-black shadow">推薦 ${rank}</span>`;
+                }
+                const candTip = candMatchupTip(c.id);
                 html += `
-                    <div onclick="clickChampion('${c.id}')" class="champ-card relative rounded-xl bg-slate-950 border ${edgeCounterBorder(hit, 'border-slate-800/80')} p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${poolSide ? (D()[otherSide(poolSide) + 'Pool'].includes(c.id) ? 'disabled-champ' : '') : (isDisabled ? 'disabled-champ' : '')}">
+                    <div onclick="clickChampion('${c.id}')"${candTip ? ` title="${escapeHtml(candTip)}"` : ''} class="champ-card relative rounded-xl bg-slate-950 border ${edgeCounterBorder(hit, 'border-slate-800/80')} p-1 flex flex-col items-center cursor-pointer hover:border-amber-500/70 ${poolSide ? (D()[otherSide(poolSide) + 'Pool'].includes(c.id) ? 'disabled-champ' : '') : (isDisabled ? 'disabled-champ' : '')} ${recDim ? 'opacity-40' : ''}">
                         <div class="w-full aspect-square rounded-lg overflow-hidden bg-slate-900 mb-1 relative">
                             <img src="${c.iconUrl}" class="w-full h-full object-cover" loading="lazy">
                             ${disabledBadge}
-                            ${edgeCounterBadge(hit)}
+                            ${edgeCounterBadge(hit)}${recBadge}
                         </div>
                         <span class="text-[11px] font-bold text-slate-300 truncate w-full text-center px-0.5">${c.name}</span>
                         ${opggBadge}
@@ -2456,7 +2591,8 @@
             const chip = (id, color, mark = true) => {
                 const hit = mark ? onesCounteredBy(id, ones) : [];
                 if (hit.length) color = 'emerald';
-                return `<span ${hit.length ? `data-edge-counter="${hit.join(',')}" title="剋 ${hit.map(champName).join('、')}"` : ''} class="px-2 py-0.5 rounded-lg bg-${color}-500/15 border border-${color}-${hit.length ? '400' : '500/40'} text-xs text-${color}-200 font-bold">${esc(champName(id))}${hit.length ? ' 剋' : ''}</span>`;
+                const tip = [hit.length ? `剋 ${hit.map(champName).join('、')}` : '', candMatchupTip(id)].filter(Boolean).join('\n');
+                return `<span ${hit.length ? `data-edge-counter="${hit.join(',')}"` : ''} ${tip ? `title="${esc(tip)}"` : ''} class="px-2 py-0.5 rounded-lg bg-${color}-500/15 border border-${color}-${hit.length ? '400' : '500/40'} text-xs text-${color}-200 font-bold">${esc(champName(id))}${hit.length ? ' 剋' : ''}</span>`;
             };
             const isSplit = (d.drawsBlue[g] || []).length || (d.drawsRed[g] || []).length;
             const sideCands = (side, color) => `<span class="text-xs text-${color}-300 font-bold">${SIDE_LABEL[side]}：</span>${(d[side === 'blue' ? 'drawsBlue' : 'drawsRed'][g] || []).map(id => chip(id, color, side === edgeDrawSide())).join('')}`;
@@ -2478,6 +2614,7 @@
                     </div>
                 </div>
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mb-3">${sidePanel('blue')}${sidePanel('red')}</div>
+                ${renderRecPanel()}
                 <div class="rounded-xl border border-slate-800 bg-slate-950/50 p-3 space-y-2.5">
                     ${nameEdit}
                     <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-slate-400 w-24">全局規則</span>${modes.map(([v, label]) => `<button onclick="setDraftFearless('${v}')" class="${btnCls(window.roomState.fearlessMode === v, 'amber')}">${label}</button>`).join('')}
