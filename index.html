@@ -181,6 +181,7 @@
                 <button id="btnDraftPanel" onclick="toggleDraftPanel()" title="雙方選代表、選英雄池，再從池裡抽出候選英雄" class="px-3 py-1 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/40 font-medium text-xs transition flex items-center gap-1.5">
                     <i class="fa-solid fa-dice-d20"></i> 英雄池抽選
                 </button>
+                <span id="laneTag" class="hidden px-3 py-1 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-400/50 font-black text-xs"></span>
                 <button onclick="copyDraftSummary()" title="複製目前這一局的 BP" class="px-3 py-1 rounded-md bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-500 hover:to-amber-600 text-white font-medium shadow text-xs transition flex items-center gap-1.5">
                     <i class="fa-solid fa-copy"></i> 複製 BP 戰報
                 </button>
@@ -579,7 +580,9 @@
             bluePool: [], redPool: [],
             drawMode: 'shared', // 'shared' 兩邊合併共用候選｜'split' 各自分配（每方只能選自己那份）
             draws: {}, // 局數 → 這局抽出來的候選英雄（兩邊合併），有值就限制 Pick 只能從這裡選
-            drawsBlue: {}, drawsRed: {} // 各自分配時，局數 → 該方自己那份（共用時是空的）
+            drawsBlue: {}, drawsRed: {}, // 各自分配時，局數 → 該方自己那份（共用時是空的）
+            laneMode: 'top', // 路線分配：'top' 固定上路｜'topmid' 上／中隨機｜'all' 上／中／下隨機
+            lanes: {} // 局數 → 這局抽到的對打路線 'TOP'｜'MID'｜'ADC'
         });
 
         // Synchronized Room State
@@ -726,12 +729,15 @@
                 bluePool: cleanIds(x.bluePool, 200),
                 redPool: cleanIds(x.redPool, 200),
                 drawMode: x.drawMode === 'split' ? 'split' : 'shared',
-                draws: {}, drawsBlue: {}, drawsRed: {}
+                draws: {}, drawsBlue: {}, drawsRed: {},
+                laneMode: ['topmid', 'all'].includes(x.laneMode) ? x.laneMode : 'top',
+                lanes: {}
             };
             if (d.blueRep >= 0 && d.blueRep === d.redRep) d.redRep = -1; // 兩邊不能同一人
             ['draws', 'drawsBlue', 'drawsRed'].forEach(m => {
                 Object.keys(x[m] || {}).slice(0, 99).forEach(g => { d[m][g] = cleanIds(x[m][g], 400); });
             });
+            Object.keys(x.lanes || {}).slice(0, 99).forEach(g => { d.lanes[g] = ['TOP', 'MID', 'ADC'].includes(x.lanes[g]) ? x.lanes[g] : ''; });
             return d;
         }
         const isDefaultDraft = (d) => JSON.stringify(cleanDraft(d)) === JSON.stringify(window.defaultDraft());
@@ -771,7 +777,7 @@
             const out = {};
             Object.keys(d).forEach(k => { if (k !== 'games' && k !== 'draft') out[k] = JSON.stringify(d[k]); });
             // 英雄池逐欄上傳：藍紅兩邊同時各自選池才不會互相蓋掉
-            const DRAW_MAPS = ['draws', 'drawsBlue', 'drawsRed'];
+            const DRAW_MAPS = ['draws', 'drawsBlue', 'drawsRed', 'lanes']; // 逐局上傳
             Object.keys(d.draft).forEach(k => {
                 if (!DRAW_MAPS.includes(k)) out[`draft.${k}`] = JSON.stringify(d.draft[k]);
             });
@@ -2308,6 +2314,37 @@
             }
             return best;
         }
+        // ===== 路線分配：每條路保底 1 份，本局抽到的英雄再照他常走的路加權（OP.GG 各路比例，合計約 1 份）=====
+        const LANE_LABEL = { TOP: '上路', MID: '中路', ADC: '下路' };
+        const LANE_MODES = { top: ['TOP'], topmid: ['TOP', 'MID'], all: ['TOP', 'MID', 'ADC'] };
+        function laneWeights(ids, mode) {
+            const lanes = LANE_MODES[mode] || LANE_MODES.top;
+            const weights = Object.fromEntries(lanes.map(l => [l, 1]));
+            const meta = opggMetaNow();
+            ids.forEach(id => {
+                const champ = window.championsMap[id];
+                if (!champ) return;
+                const positions = (meta[champ.numId] || {}).positions;
+                lanes.forEach(lane => {
+                    if (positions) weights[lane] += (positions[OPGG_POS[lane]] || {}).rr || 0;
+                    else if (champ.roles.includes(lane)) weights[lane] += 1 / champ.roles.length; // OP.GG 沒資料的新英雄
+                });
+            });
+            return weights;
+        }
+        function rollLane(ids, mode) {
+            const entries = Object.entries(laneWeights(ids, mode));
+            return entries[weightedIndex(entries, e => e[1])][0];
+        }
+        const laneOdds = (ids, mode) => {
+            const entries = Object.entries(laneWeights(ids, mode));
+            const total = entries.reduce((n, e) => n + e[1], 0);
+            return entries.map(([lane, w]) => `${LANE_LABEL[lane]} ${Math.round(w / total * 100)}%`).join('／');
+        };
+        function setLaneMode(mode) {
+            D().laneMode = LANE_MODES[mode] ? mode : 'top';
+            syncAndRender();
+        }
         // 直接抽並送出（沒有預覽）
         function drawCandidates() {
             const p = drawPrecheck();
@@ -2325,6 +2362,8 @@
             d.draws[g] = drawn;
             d.drawsBlue[g] = split ? bySide.blue : [];
             d.drawsRed[g] = split ? bySide.red : [];
+            // 預覽時已經決定好路線就照用（模式中途被改掉才重抽）
+            d.lanes[g] = LANE_MODES[d.laneMode].includes(best.lane) ? best.lane : rollLane(drawn, d.laneMode);
             window.activeSlot = null;
             window.poolEditSide = null;
             syncAndRender();
@@ -2333,9 +2372,9 @@
             if (split) {
                 ['blue', 'red'].forEach(side => { if (bySide[side].length < getPickCount()) notes.push(`${SIDE_LABEL[side]}只有 ${bySide[side].length} 隻，Pick 需要 ${getPickCount()} 隻`); });
             } else if (drawn.length < need) notes.push(`候選共 ${drawn.length} 隻，雙方 Pick 共需 ${need} 隻，不夠選`);
-            showToast(split
+            showToast(`【${LANE_LABEL[d.lanes[g]]}對打】` + (split
                 ? `Game ${g} 各自分配：藍方 ${bySide.blue.map(champName).join('、')}｜紅方 ${bySide.red.map(champName).join('、')}` + (notes.length ? `（${notes.join('；')}）` : '')
-                : `Game ${g} 抽出 ${drawn.length} 隻候選：${drawn.map(champName).join('、')}` + (notes.length ? `（${notes.join('；')}）` : ''), notes.length ? "warning" : "info");
+                : `Game ${g} 抽出 ${drawn.length} 隻候選：${drawn.map(champName).join('、')}` + (notes.length ? `（${notes.join('；')}）` : '')), notes.length ? "warning" : "info");
         }
         // ===== 創造者專用：按抽選後先看三組，確定了才送出（沒確定前什麼都不會同步，其他人看不到）=====
         window.drawPreview = null; // { options, picked, game }
@@ -2368,7 +2407,8 @@
             const old = window.drawPreview;
             const game = window.roomState.currentGame;
             const keep = keepCustom && old && old.custom && old.game === game;
-            window.drawPreview = { options, picked: keep ? old.picked : 0, game, custom: keep ? old.custom : makeCustom(p) };
+            options.forEach(r => { r.lane = rollLane(r.drawn, p.d.laneMode); });
+            window.drawPreview = { options, picked: keep ? old.picked : 0, game, custom: keep ? old.custom : makeCustom(p), customLane: keep ? old.customLane : '' };
             renderDrawPreview();
         }
         // ===== 第 4 組：雙方各自點選（每一方都可以按「幫這邊抽」照一般抽選規則補滿）=====
@@ -2433,7 +2473,15 @@
         function customResult() {
             const c = window.drawPreview.custom;
             const bySide = { blue: c.blue.slice(), red: c.red.slice() };
-            return { drawn: [...bySide.blue, ...bySide.red], bySide };
+            return { drawn: [...bySide.blue, ...bySide.red], bySide, lane: window.drawPreview.customLane };
+        }
+        // 第 4 組指定路線；'' ＝送出時照機率抽
+        function setCustomLane(lane) {
+            const pv = window.drawPreview;
+            if (!pv) return;
+            pv.customLane = lane;
+            pv.picked = 3;
+            renderDrawPreview();
         }
         function pickDrawOption(i) {
             if (!window.drawPreview) return;
@@ -2472,7 +2520,7 @@
                     ? row(`藍方${repOf('blue')}`, 'text-cyan-300', r.bySide.blue) + row(`紅方${repOf('red')}`, 'text-rose-300', r.bySide.red)
                     : `<div class="flex gap-1.5 flex-wrap">${r.drawn.map(chip).join('')}</div>`;
                 return `<div data-draw-option="${i}" onclick="pickDrawOption(${i})" class="cursor-pointer rounded-xl border-2 ${on ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-slate-950/60 hover:border-slate-600'} p-3 space-y-2">
-                    <div class="flex items-center gap-2"><span class="text-sm font-black ${on ? 'text-indigo-300' : 'text-slate-300'}">第 ${i + 1} 組</span>${on ? '<span class="text-[10px] px-1.5 rounded bg-indigo-500 text-white font-bold">已選</span>' : ''}</div>
+                    <div class="flex items-center gap-2"><span class="text-sm font-black ${on ? 'text-indigo-300' : 'text-slate-300'}">第 ${i + 1} 組</span>${on ? '<span class="text-[10px] px-1.5 rounded bg-indigo-500 text-white font-bold">已選</span>' : ''}<span data-option-lane="${r.lane}" class="text-xs font-bold text-emerald-300">${LANE_LABEL[r.lane]}對打</span></div>
                     ${body}</div>`;
             }).join('') + renderCustomCard(pv, d, split, row, repOf);
             document.getElementById('drawPreviewBody').innerHTML = `
@@ -2516,6 +2564,7 @@
                     <span class="text-sm font-black ${on ? 'text-indigo-300' : 'text-slate-300'}">第 4 組 · 自選</span>${on ? '<span class="text-[10px] px-1.5 rounded bg-indigo-500 text-white font-bold">已選</span>' : ''}
                     <span class="text-[11px] text-slate-500">兩邊各點 ${d.drawCount} 隻、再點一下取消；綠色「剋」＝剛好剋對面已選的${split ? '' : '（共用模式：雙方都能從候選裡選）'}</span>
                 </div>
+                ${d.laneMode === 'top' ? '' : `<div class="flex flex-wrap items-center gap-1.5"><span class="text-[11px] text-slate-400">路線</span>${['', ...LANE_MODES[d.laneMode]].map(l => `<button type="button" data-custom-lane="${l}" onclick="event.stopPropagation(); setCustomLane('${l}')" class="px-2 py-0.5 rounded text-[11px] border ${pv.customLane === l ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}">${l ? LANE_LABEL[l] : '照機率抽'}</button>`).join('')}</div>`}
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-2">${sideBlock('blue')}${sideBlock('red')}</div>
             </div>`;
         }
@@ -2538,6 +2587,11 @@
                 tag.classList.toggle('hidden', idx < 0);
                 tag.textContent = idx >= 0 ? `👤 ${d.reps[idx]}` : '';
             });
+            // 本局對打路線（面板關著也看得到）；解除限制／清掉候選後不顯示
+            const laneNow = activeCands() ? d.lanes[window.roomState.currentGame] : '';
+            const laneTag = document.getElementById('laneTag');
+            laneTag.classList.toggle('hidden', !laneNow);
+            laneTag.textContent = laneNow ? `本局：${LANE_LABEL[laneNow]}對打` : '';
             const btn = document.getElementById('btnDraftPanel');
             btn.classList.toggle('ring-2', draftPanelOpen || !!activeCands());
             btn.classList.toggle('ring-indigo-400', draftPanelOpen || !!activeCands());
@@ -2621,10 +2675,13 @@
                         <span class="text-[11px] text-slate-500">抽選時會排除被這個規則禁用的英雄</span></div>
                     <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-slate-400 w-24">每方抽出</span>${[2, 3].map(n => `<button onclick="setDrawCount(${n})" class="${btnCls(d.drawCount === n, 'indigo')}">${n}</button>`).join('')}${numInput(d.drawCount, 'setDrawCount(this.value)', 'drawCountInput')}<span class="text-xs text-slate-400">隻</span></div>
                     <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-slate-400 w-24">抽選方式</span>${[['shared', '雙方共用（兩邊合併成候選）'], ['split', '各自分配（每方只能選自己那份）']].map(([v, label]) => `<button onclick="setDrawMode('${v}')" class="${btnCls(d.drawMode === v, 'indigo')}">${label}</button>`).join('')}</div>
+                    <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs text-slate-400 w-24">路線分配</span>${[['top', '常規（上路）'], ['topmid', '上＋中隨機'], ['all', '上＋中＋下隨機']].map(([v, label]) => `<button data-lane-mode="${v}" onclick="setLaneMode('${v}')" class="${btnCls(d.laneMode === v, 'indigo')}">${label}</button>`).join('')}
+                        <span class="text-[11px] text-slate-500">抽到的英雄越常走哪一路，那一路機率越高</span></div>
                     <div class="flex flex-wrap items-center gap-2">
                         <button id="btnDrawCands" onclick="requestDraw()" class="px-4 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white font-black text-sm shadow"><i class="fa-solid fa-dice"></i> 抽選 Game ${window.roomState.currentGame}</button>
                         <button id="btnReleaseDraw" onclick="releaseDraw()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold border border-slate-700">解除本局限制</button>
                         ${candHtml}
+                        ${laneNow ? `<span id="laneResult" title="這批候選的機率：${laneOdds(cands, d.laneMode)}" class="px-3 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400 text-sm font-black text-emerald-200"><i class="fa-solid fa-map-location-dot"></i> 本局在${LANE_LABEL[laneNow]}對打</span>` : ''}
                     </div>
                 </div>`;
         }

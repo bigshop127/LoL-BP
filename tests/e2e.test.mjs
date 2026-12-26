@@ -725,6 +725,44 @@ await test('英雄池抽選：重置所有局數清掉候選但池與代表保�
   await A.click('#btnDraftPanel'); // 收起
 });
 
+await test('路線分配：常規固定上路；隨機模式照抽到的英雄常走路線加權；朋友同步看到；預覽每組附路線、第 4 組可指定', async () => {
+  const r = await A.evaluate(() => {
+    const saved = window.opgg.meta;
+    window.opgg.meta = null; // 用內建快照
+    const mids = ['Ahri', 'Syndra', 'Orianna', 'Viktor'];
+    const w = laneWeights([...mids, 'Garen', 'Jinx'], 'all');
+    const tally = { TOP: 0, MID: 0, ADC: 0 };
+    for (let i = 0; i < 600; i++) tally[rollLane([...mids, 'Garen', 'Jinx'], 'all')]++;
+    const out = { w, tally, two: Object.keys(laneWeights(mids, 'topmid')), one: rollLane(mids, 'top') };
+    window.opgg.meta = saved;
+    return out;
+  });
+  assert.equal(r.one, 'TOP');
+  assert.deepEqual(r.two, ['TOP', 'MID']);
+  assert.ok(r.w.MID > r.w.TOP * 2 && r.w.MID > r.w.ADC * 2, JSON.stringify(r.w));
+  assert.ok(r.w.TOP > 1 && r.w.ADC > 1, `保底 1 份之外，蓋倫／吉茵珂絲也要加到：${JSON.stringify(r.w)}`);
+  assert.ok(r.tally.MID > r.tally.TOP && r.tally.MID > r.tally.ADC && r.tally.TOP > 0 && r.tally.ADC > 0, JSON.stringify(r.tally));
+
+  await A.click('#btnDraftPanel');
+  await A.click('#draftPanel button[data-lane-mode="all"]');
+  await B.waitForFunction(() => window.roomState.draft.laneMode === 'all', null, { timeout: 10000 });
+  await A.click('#btnDrawCands');
+  await A.waitForSelector('#drawPreviewModal:not(.hidden) [data-option-lane]', { timeout: 10000 });
+  await A.click('[data-custom-lane="ADC"]');
+  await A.click('[data-draw-option="0"]');
+  const lane = await A.getAttribute('[data-draw-option="0"] [data-option-lane]', 'data-option-lane');
+  await A.click('#btnDrawConfirm');
+  const g = await A.evaluate(() => window.roomState.currentGame);
+  await B.waitForFunction(([g, lane]) => window.roomState.draft.lanes[g] === lane, [g, lane], { timeout: 10000 });
+  const label = { TOP: '上路', MID: '中路', ADC: '下路' }[lane];
+  await waitText(B, '#laneTag', `${label}對打`); // 朋友面板關著也看得到
+  await waitText(A, '#laneResult', `${label}對打`);
+  await A.click('#btnReleaseDraw');
+  await B.waitForSelector('#laneTag', { state: 'hidden', timeout: 10000 });
+  await A.click('#draftPanel button[data-lane-mode="top"]');
+  await A.click('#btnDraftPanel');
+});
+
 await test('抽選權重：代表是 The shy 的那一方抽到克制對面／對線強勢的英雄；換別人就是純隨機；名字大小寫空白不影響', async () => {
   // 紅方池只有蓋倫（一定抽到他），藍方池 4 隻：凱能是表上蓋倫的剋星（第一剋星凱能是專屬英雄，共用抽選誰都不給），其餘 3 隻都是表上的劣勢英雄
   // OP.GG 先換成空資料（只看對位表），結果才不會隨快照／即時勝率變動
